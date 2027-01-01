@@ -27,13 +27,43 @@ enum class SongSortOption(val labelAr: String, val labelEn: String) {
 
 enum class SongMediaType(val rawValue: String) {
     YOUTUBE("youtube"),
-    AUDIO("audio");
+    AUDIO("audio"),
+    SOUNDCLOUD("soundcloud");
 
     companion object {
-        fun fromRaw(raw: String?): SongMediaType =
-            if (raw?.trim()?.equals("audio", ignoreCase = true) == true) AUDIO else YOUTUBE
+        fun fromRaw(raw: String?, sourceRaw: String? = null): SongMediaType {
+            val s = sourceRaw?.trim()?.lowercase()
+            val m = raw?.trim()?.lowercase()
+            return when {
+                s == "soundcloud" || m == "soundcloud" -> SOUNDCLOUD
+                s == "audio" || m == "audio" -> AUDIO
+                else -> YOUTUBE
+            }
+        }
     }
 }
+
+@Immutable
+data class SoundCloudTrackPreview(
+    val id: String,
+    val title: String,
+    val artworkUrl: String = "",
+    val trackUrl: String,
+    val durationMs: Long = 0L,
+    val isDuplicate: Boolean = false,
+    val isSelected: Boolean = true,
+)
+
+@Immutable
+data class BulkMp3Item(
+    val id: String,
+    val uriString: String,
+    val originalFileName: String,
+    val title: String,
+    val mimeType: String,
+    val sizeBytes: Long = 0L,
+    val durationSeconds: Int = 135,
+)
 
 enum class AppColorTheme(
     val labelAr: String,
@@ -165,19 +195,38 @@ data class Song(
     val audioStoragePath: String? = null,
     val lyrics: String? = null,
     val syncedLyrics: String? = null,
+    val source: String = mediaType.rawValue,
+    val trackUrl: String? = null,
 ) {
+    val isSoundCloud: Boolean
+        get() = mediaType == SongMediaType.SOUNDCLOUD || source.equals("soundcloud", ignoreCase = true)
+
     val isAudioFile: Boolean
-        get() = mediaType == SongMediaType.AUDIO
+        get() = !isSoundCloud && mediaType == SongMediaType.AUDIO
+
+    val isYouTube: Boolean
+        get() = !isSoundCloud && !isAudioFile
 
     val parsedLyricLines: List<LyricLine>
         get() = SyncedLyricsHelper.parseLyricsLines(lyrics, syncedLyrics)
 
     val youtubeUrl: String
-        get() = if (youtubeId.isNotBlank()) "https://www.youtube.com/watch?v=$youtubeId" else audioUrl.orEmpty()
+        get() = when {
+            isSoundCloud -> trackUrl.orEmpty()
+            youtubeId.isNotBlank() -> "https://www.youtube.com/watch?v=$youtubeId"
+            else -> audioUrl.orEmpty()
+        }
+
+    val shareUrl: String
+        get() = when {
+            isSoundCloud -> trackUrl.orEmpty()
+            isAudioFile -> audioUrl.orEmpty()
+            else -> if (youtubeId.isNotBlank()) "https://www.youtube.com/watch?v=$youtubeId" else ""
+        }
 
     val effectiveThumbnailUrl: String
         get() = thumbnailUrl?.takeIf { it.isNotBlank() }
-            ?: if (youtubeId.isNotBlank()) "https://i.ytimg.com/vi/$youtubeId/hqdefault.jpg" else ""
+            ?: if (isYouTube && youtubeId.isNotBlank()) "https://i.ytimg.com/vi/$youtubeId/hqdefault.jpg" else ""
 
     val keywordsList: List<String>
         get() = keywords.orEmpty()

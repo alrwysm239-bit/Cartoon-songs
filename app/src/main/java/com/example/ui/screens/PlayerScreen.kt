@@ -103,6 +103,7 @@ import com.example.data.model.formatDuration
 import com.example.ui.PlayerUiState
 import com.example.ui.components.BedtimeReachedBanner
 import com.example.ui.components.DailyLimitReachedBanner
+import com.example.ui.components.SoundCloudPlayerWebView
 import com.example.ui.components.YouTubePlayerWebView
 import com.example.ui.theme.LocalAppColors
 import com.example.ui.theme.LocalAppStrings
@@ -146,6 +147,7 @@ fun PlayerScreen(
     onToggleDownloadAudio: (Song) -> Unit = {},
     isInListenLater: Boolean = false,
     onToggleListenLater: () -> Unit = {},
+    onSoundCloudError: (String) -> Unit = {},
 ) {
     val colors = LocalAppColors.current
     val strings = LocalAppStrings.current
@@ -231,7 +233,7 @@ fun PlayerScreen(
                     .weight(1f)
                     .padding(horizontal = 8.dp),
             )
-            if (!song.isAudioFile) {
+            if (song.isYouTube) {
                 IconButton(
                     onClick = { onSetFullscreen(true) },
                     modifier = Modifier.testTag("player_fullscreen_top_btn"),
@@ -510,6 +512,66 @@ fun PlayerScreen(
                         }
                     }
                 }
+            } else if (song.isSoundCloud) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(260.dp)
+                        .testTag("soundcloud_widget_container"),
+                    shape = RoundedCornerShape(22.dp),
+                    color = Color(0xFF14141B),
+                    border = BorderStroke(1.5.dp, Color(0xFFFF7A00).copy(alpha = 0.5f)),
+                    shadowElevation = 8.dp,
+                ) {
+                    SoundCloudPlayerWebView(
+                        trackUrl = song.trackUrl.orEmpty(),
+                        shouldAutoPlay = playerState.isPlaying && !isDailyLimitReached && !isBedtimeActive,
+                        playPauseCommandId = playerState.playPauseCommandId,
+                        targetPlayingState = playerState.targetPlayingState,
+                        seekCommandId = playerState.seekCommandId,
+                        pendingSeekSeconds = playerState.pendingSeekSeconds,
+                        volumeFraction = playerState.volumeFraction,
+                        onStateChanged = onYouTubeStateChanged,
+                        onEnded = onYouTubeEnded,
+                        onError = onSoundCloudError,
+                        onLifecyclePause = onLifecyclePause,
+                        onExternalLinkRequested = onOpenExternalUrl,
+                    )
+                }
+
+                // Inline lyrics underneath the SoundCloud widget (when added manually by Admin)
+                if (lyricLines.isNotEmpty()) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("soundcloud_inline_lyrics_card"),
+                        shape = RoundedCornerShape(20.dp),
+                        color = colors.cardBackground,
+                        border = BorderStroke(1.dp, Color(0xFFFF7A00).copy(alpha = 0.35f)),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = strings.lyricsTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.yellow,
+                            )
+                            InlineLyricsPanel(
+                                lyricLines = lyricLines,
+                                activeIndex = activeLyricIndex,
+                                largeMode = false,
+                                emptyMessage = strings.noLyricsYet,
+                                onSeekToMs = { ms -> onSeekTo(ms / 1000f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
             } else if (!playerState.isFullscreen) {
                 Surface(
                     modifier = Modifier
@@ -629,6 +691,8 @@ fun PlayerScreen(
                         append(strings.noMusic)
                         if (song.isAudioFile) {
                             append(" • ${strings.audioBadge}")
+                        } else if (song.isSoundCloud) {
+                            append(" • SoundCloud")
                         }
                         if (!categoryName.isNullOrBlank()) append(" • $categoryName")
                     },
@@ -1159,7 +1223,7 @@ fun PlayerScreen(
     }
 
     // Fullscreen Overlay Dialog (YouTube Video Only)
-    if (playerState.isFullscreen && !song.isAudioFile) {
+    if (playerState.isFullscreen && song.isYouTube) {
         Dialog(
             onDismissRequest = { onSetFullscreen(false) },
             properties = DialogProperties(

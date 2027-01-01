@@ -15,6 +15,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.example.BuildConfig
 import com.example.data.local.AudioDownloadManager
+import com.example.data.local.AudioMetadataHelper
 import com.example.data.local.LocalStorageRepository
 import com.example.data.local.SecureKeyStore
 import com.example.data.model.AdminSession
@@ -22,6 +23,7 @@ import com.example.data.model.AppAnnouncement
 import com.example.data.model.AppColorTheme
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppSettings
+import com.example.data.model.BulkMp3Item
 import com.example.data.model.Category
 import com.example.data.model.DailyWatchEntry
 import com.example.data.model.FontScaleLevel
@@ -30,6 +32,8 @@ import com.example.data.model.QuizProgress
 import com.example.data.model.RepeatMode
 import com.example.data.model.ReportItem
 import com.example.data.model.Song
+import com.example.data.model.SongMediaType
+import com.example.data.model.SoundCloudTrackPreview
 import com.example.data.model.StarterCatalog
 import com.example.data.model.SuggestionItem
 import com.example.data.model.UserPlaylist
@@ -43,6 +47,7 @@ import com.example.data.network.UpdateCheckResult
 import com.example.data.network.YouTubeHelper
 import com.example.data.network.YouTubeOEmbedInfo
 import com.example.media.AnasheedAudioService
+import com.example.ui.components.normalizeSoundCloudUrl
 import org.json.JSONObject
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.Job
@@ -132,6 +137,13 @@ data class AdminUiState(
     val lyricsExtractionError: String? = null,
     val extractedLyricsText: String? = null,
     val extractedLyricsNonce: Long = 0L,
+    val isImportingSoundCloud: Boolean = false,
+    val isUploadingBulkMp3: Boolean = false,
+    val bulkMp3UploadedCount: Int = 0,
+    val bulkMp3TotalCount: Int = 0,
+    val bulkMp3FailedCount: Int = 0,
+    val bulkMp3CurrentFile: String = "",
+    val bulkMp3Error: String? = null,
 )
 
 enum class UpdateDownloadStage {
@@ -888,6 +900,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _playerState.update { it.copy(isPlaying = false, playerError = msg) }
     }
 
+    fun onSoundCloudError(message: String) {
+        if (_playerState.value.currentSong?.isSoundCloud != true) return
+        _playerState.update {
+            it.copy(
+                isPlaying = false,
+                playerError = message.ifBlank { "تعذر تشغيل مقطع SoundCloud" },
+            )
+        }
+    }
+
     // --- Offline Audio Downloads (Audio Nasheeds Only) ---
 
     fun downloadAudioSong(song: Song) {
@@ -1614,6 +1636,192 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         statusMessage = res.exceptionOrNull()?.message ?: "تعذر رفع الملف الصوتي",
                     )
                 }
+            }
+        }
+    }
+
+    fun importSoundCloudDrafts(
+        tracks: List<SoundCloudTrackPreview>,
+        categoryId: String?,
+        onDone: () -> Unit,
+    ) {
+        viewModelScope.launch {
+            val session = _adminState.value.session ?: return@launch
+            val existingUrls = _catalogState.value.allAdminSongs
+                .filter { it.isSoundCloud && !it.trackUrl.isNullOrBlank() }
+                .map { normalizeSoundCloudUrl(it.trackUrl.orEmpty()) }
+                .toSet()
+
+            val toInsert = tracks.filter { t ->
+                t.isSelected && !t.isDuplicate && normalizeSoundCloudUrl(t.trackUrl) !in existingUrls
+            }
+            if (toInsert.isEmpty()) {
+                _adminState.update {
+                    it.copy(statusMessage = "لا توجد مقاطع SoundCloud جديدة محددة للاستيراد")
+                }
+                return@launch
+            }
+
+            _adminState.update { it.copy(isImportingSoundCloud = true, statusMessage = null) }
+            var order = (_catalogState.value.allAdminSongs.maxOfOrNull { it.sortOrder } ?: 0) + 1
+            var insertedCount = 0
+            var failedCount = 0
+
+            for (track in toInsert) {
+                val song = Song(
+                    id = "",
+                    categoryId = categoryId,
+                    title = track.title.trim(),
+                    youtubeId = "",
+                    thumbnailUrl = track.artworkUrl.takeIf { it.isNotBlank() },
+                    keywords = "SoundCloud",
+                    sourcePermission = "SoundCloud — تشغيل عبر المشغل الرسمي المضمّن فقط",
+                    noMusic = false,
+                    published = false,
+                    featured = false,
+                    sortOrder = order++,
+                    localDurationSeconds = (track.durationMs / 1000L).toInt().coerceAtLeast(1),
+                    mediaType = SongMediaType.SOUNDCLOUD,
+                    source = "soundcloud",
+                    trackUrl = track.trackUrl.trim(),
+                )
+                val res = supabaseRepo.upsertSongAdmin(session.accessToken, song, isNew = true)
+                if (res.isSuccess) {
+                    insertedCount++
+                } else {
+                    failedCount++
+                }
+            }
+
+            _adminState.update {
+                it.copy(
+                    isImportingSoundCloud = false,
+                    statusMessage = if (failedCount > 0) {
+                        "تم حفظ $insertedCount مسودة SoundCloud (تعذر حفظ $failedCount)"
+                    } else {
+                        "تم حفظ $insertedCount مسودة SoundCloud بنجاح"
+                    },
+                )
+            }
+            loadAdminDashboardData(session.accessToken)
+            showMessage("تم استيراد $insertedCount مقطع SoundCloud كمسودات")
+            if (insertedCount > 0) onDone()
+        }
+    }
+
+    fun uploadBulkMp3Files(
+        items: List<BulkMp3Item>,
+        categoryId: String?,
+        sourcePermission: String,
+        publishNow: Boolean,
+        confirmedNoMusic: Boolean,
+        onDone: () -> Unit,
+    ) {
+        viewModelScope.launch {
+            val session = _adminState.value.session ?: return@launch
+            if (items.isEmpty()) {
+                _adminState.update { it.copy(bulkMp3Error = "يرجى اختيار ملف MP3 واحد على الأقل") }
+                return@launch
+            }
+            val cleanPermission = sourcePermission.trim()
+            if (cleanPermission.isBlank()) {
+                _adminState.update { it.copy(bulkMp3Error = "حقل المصدر والإذن إلزامي لرفع الملفات الصوتية") }
+                return@launch
+            }
+            val canPublish = publishNow && confirmedNoMusic
+            _adminState.update {
+                it.copy(
+                    isUploadingBulkMp3 = true,
+                    bulkMp3UploadedCount = 0,
+                    bulkMp3TotalCount = items.size,
+                    bulkMp3FailedCount = 0,
+                    bulkMp3CurrentFile = "",
+                    bulkMp3Error = null,
+                    statusMessage = null,
+                )
+            }
+
+            val context = getApplication<Application>()
+            var order = (_catalogState.value.allAdminSongs.maxOfOrNull { it.sortOrder } ?: 0) + 1
+            var successCount = 0
+            var failCount = 0
+            var lastErr: String? = null
+
+            items.forEachIndexed { idx, item ->
+                _adminState.update {
+                    it.copy(
+                        bulkMp3CurrentFile = item.title.ifBlank { item.originalFileName },
+                        bulkMp3UploadedCount = successCount,
+                        bulkMp3FailedCount = failCount,
+                    )
+                }
+                val bytesRes = AudioMetadataHelper.readAudioBytes(context, item.uriString)
+                if (bytesRes.isFailure) {
+                    failCount++
+                    lastErr = bytesRes.exceptionOrNull()?.message
+                    return@forEachIndexed
+                }
+                val uploadRes = supabaseRepo.uploadAudioFileAdmin(
+                    accessToken = session.accessToken,
+                    originalFileName = item.originalFileName,
+                    bytes = bytesRes.getOrThrow(),
+                    mimeType = item.mimeType,
+                )
+                if (uploadRes.isFailure) {
+                    failCount++
+                    lastErr = uploadRes.exceptionOrNull()?.message
+                    return@forEachIndexed
+                }
+                val uploaded = uploadRes.getOrThrow()
+                val song = Song(
+                    id = "",
+                    categoryId = categoryId,
+                    title = item.title.trim().ifBlank { item.originalFileName.substringBeforeLast('.') },
+                    youtubeId = "",
+                    thumbnailUrl = null,
+                    keywords = null,
+                    sourcePermission = cleanPermission,
+                    noMusic = confirmedNoMusic,
+                    published = canPublish,
+                    featured = false,
+                    sortOrder = order++,
+                    localDurationSeconds = item.durationSeconds.coerceAtLeast(1),
+                    mediaType = SongMediaType.AUDIO,
+                    source = "audio",
+                    audioUrl = uploaded.publicUrl,
+                    audioStoragePath = uploaded.storagePath,
+                )
+                val saveRes = supabaseRepo.upsertSongAdmin(session.accessToken, song, isNew = true)
+                if (saveRes.isSuccess) {
+                    successCount++
+                } else {
+                    failCount++
+                    lastErr = saveRes.exceptionOrNull()?.message
+                }
+                _adminState.update {
+                    it.copy(
+                        bulkMp3UploadedCount = successCount,
+                        bulkMp3FailedCount = failCount,
+                    )
+                }
+            }
+
+            _adminState.update {
+                it.copy(
+                    isUploadingBulkMp3 = false,
+                    bulkMp3CurrentFile = "",
+                    bulkMp3Error = if (successCount == 0) (lastErr ?: "تعذر رفع الملفات الصوتية") else null,
+                    statusMessage = if (failCount > 0) {
+                        "تم رفع $successCount من ${items.size} ملف (فشل $failCount)"
+                    } else {
+                        "تم رفع $successCount ملف صوتي بنجاح"
+                    },
+                )
+            }
+            loadAdminDashboardData(session.accessToken)
+            if (successCount > 0) {
+                showMessage("تم رفع $successCount ملف صوتي بنجاح")
+                if (failCount == 0) onDone()
             }
         }
     }

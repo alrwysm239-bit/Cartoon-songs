@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.WatchLater
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -465,9 +466,13 @@ fun SongListCard(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = if (song.isAudioFile) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
+                            imageVector = when {
+                                song.isAudioFile -> Icons.Rounded.GraphicEq
+                                song.isSoundCloud -> Icons.Rounded.Cloud
+                                else -> Icons.Rounded.PlayArrow
+                            },
                             contentDescription = null,
-                            tint = NavyDeep,
+                            tint = if (song.isSoundCloud) Color(0xFFFF7A00) else NavyDeep,
                             modifier = Modifier.size(18.dp),
                         )
                     }
@@ -516,6 +521,19 @@ fun SongListCard(
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = colors.purple,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                        } else if (song.isSoundCloud) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color(0xFFFF7A00).copy(alpha = 0.22f),
+                            ) {
+                                Text(
+                                    text = "SoundCloud",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFFF7A00),
                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                 )
                             }
@@ -658,7 +676,13 @@ fun MiniPlayerBar(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(if (song.isAudioFile) colors.purple else colors.pink),
+                    .background(
+                        when {
+                            song.isAudioFile -> colors.purple
+                            song.isSoundCloud -> Color(0xFFFF7A00)
+                            else -> colors.pink
+                        },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 if (thumbUrl.isNotBlank()) {
@@ -675,7 +699,11 @@ fun MiniPlayerBar(
                     )
                 }
                 Icon(
-                    imageVector = if (song.isAudioFile) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
+                    imageVector = when {
+                        song.isAudioFile -> Icons.Rounded.GraphicEq
+                        song.isSoundCloud -> Icons.Rounded.Cloud
+                        else -> Icons.Rounded.PlayArrow
+                    },
                     contentDescription = strings.playerTitle,
                     tint = Color.White,
                     modifier = Modifier.size(22.dp),
@@ -691,10 +719,10 @@ fun MiniPlayerBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val subtitleSuffix = if (song.isAudioFile) {
-                    "${strings.audioBadge} • ${strings.backgroundPlaybackBadge}"
-                } else {
-                    "${strings.noMusic} • ${formatLocalizedDigits(song.durationFormatted, strings.language)}"
+                val subtitleSuffix = when {
+                    song.isAudioFile -> "${strings.audioBadge} • ${strings.backgroundPlaybackBadge}"
+                    song.isSoundCloud -> "SoundCloud • ${formatLocalizedDigits(song.durationFormatted, strings.language)}"
+                    else -> "${strings.noMusic} • ${formatLocalizedDigits(song.durationFormatted, strings.language)}"
                 }
                 Text(
                     text = subtitleSuffix,

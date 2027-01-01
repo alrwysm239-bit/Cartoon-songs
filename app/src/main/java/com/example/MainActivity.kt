@@ -478,6 +478,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 },
                                 onYouTubeEnded = { viewModel.onYouTubeEnded() },
                                 onYouTubeError = { viewModel.onYouTubeError(it) },
+                                onSoundCloudError = { viewModel.onSoundCloudError(it) },
                                 onLifecyclePause = { viewModel.pauseYouTubeOnLifecycleStop() },
                                 onUnlockDailyLimit = {
                                     viewModel.resetTodayWatchTime()
@@ -490,7 +491,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                     viewModel.playSong(upcoming, playerState.queue)
                                 },
                                 onShareSong = { song ->
-                                    val targetUrl = if (song.isAudioFile) song.audioUrl.orEmpty() else song.youtubeUrl
+                                    val targetUrl = song.shareUrl
                                     val shareText = "أنشودة بدون موسيقى: ${song.title}\n$targetUrl"
                                     val intent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
@@ -697,6 +698,12 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 onRefreshAdmin = { viewModel.refreshAdminDashboard() },
                                 onMoveCategory = { id, delta -> viewModel.moveCategoryOrderAdmin(id, delta) },
                                 onClearStatusMessage = { viewModel.clearAdminStatusMessage() },
+                                onImportSoundCloudDrafts = { tracks, catId, onDone ->
+                                    viewModel.importSoundCloudDrafts(tracks, catId, onDone)
+                                },
+                                onUploadBulkMp3Files = { items, catId, perm, publishNow, noMusic, onDone ->
+                                    viewModel.uploadBulkMp3Files(items, catId, perm, publishNow, noMusic, onDone)
+                                },
                                 onSaveAnnouncement = { ann, isNew, onDone ->
                                     viewModel.saveAnnouncementAdmin(ann, isNew, onDone)
                                 },

@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DragHandle
@@ -102,12 +103,16 @@ import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import com.example.data.model.AppAnnouncement
 import com.example.data.model.AppLanguage
+import com.example.data.model.BulkMp3Item
 import com.example.data.model.Category
 import com.example.data.model.Song
 import com.example.data.model.SongMediaType
+import com.example.data.model.SoundCloudTrackPreview
 import com.example.data.network.YouTubeHelper
 import com.example.ui.AdminUiState
 import com.example.ui.CatalogUiState
+import com.example.ui.components.isValidSoundCloudUrl
+import com.example.ui.components.normalizeSoundCloudUrl
 import com.example.ui.components.parseHexColor
 import com.example.ui.theme.LocalAppColors
 import com.example.ui.theme.LocalAppStrings
@@ -168,6 +173,8 @@ fun AdminScreen(
     onRefreshAdmin: () -> Unit = {},
     onMoveCategory: (String, Int) -> Unit = { _, _ -> },
     onClearStatusMessage: () -> Unit = {},
+    onImportSoundCloudDrafts: (List<SoundCloudTrackPreview>, String?, () -> Unit) -> Unit = { _, _, _ -> },
+    onUploadBulkMp3Files: (List<BulkMp3Item>, String?, String, Boolean, Boolean, () -> Unit) -> Unit = { _, _, _, _, _, _ -> },
 ) {
     val colors = LocalAppColors.current
     val strings = LocalAppStrings.current
@@ -185,6 +192,8 @@ fun AdminScreen(
     var isNewCategory by remember { mutableStateOf(false) }
     var categoryToDelete by remember { mutableStateOf<Category?>(null) }
     var showBatchImportDialog by remember { mutableStateOf(false) }
+    var showSoundCloudImportDialog by remember { mutableStateOf(false) }
+    var showBulkMp3Dialog by remember { mutableStateOf(false) }
     var editingAnnouncement by remember { mutableStateOf<AppAnnouncement?>(null) }
     var isNewAnnouncement by remember { mutableStateOf(false) }
 
@@ -360,8 +369,9 @@ fun AdminScreen(
                     3 -> if (!song.featured) return@filter false
                 }
                 when (filterMediaType) {
-                    1 -> if (song.isAudioFile) return@filter false
+                    1 -> if (!song.isYouTube) return@filter false
                     2 -> if (!song.isAudioFile) return@filter false
+                    3 -> if (!song.isSoundCloud) return@filter false
                 }
                 if (q.isNotEmpty()) {
                     val catName = categoryById[song.categoryId]?.name.orEmpty().lowercase()
@@ -583,8 +593,42 @@ fun AdminScreen(
                         Icon(Icons.Rounded.PlaylistAdd, contentDescription = null, tint = colors.turquoise, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = if (strings.language == AppLanguage.AR) "استيراد قائمة/روابط" else "Batch Import",
+                            text = if (strings.language == AppLanguage.AR) "استيراد يوتيوب" else "YouTube Import",
                             color = colors.turquoise,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showSoundCloudImportDialog = true },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_soundcloud_import_btn"),
+                    ) {
+                        Icon(Icons.Rounded.Cloud, contentDescription = null, tint = Color(0xFFFF7A00), modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (strings.language == AppLanguage.AR) "استيراد SoundCloud" else "SoundCloud",
+                            color = Color(0xFFFF7A00),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showBulkMp3Dialog = true },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_bulk_mp3_btn"),
+                    ) {
+                        Icon(Icons.Rounded.AudioFile, contentDescription = null, tint = colors.purple, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (strings.language == AppLanguage.AR) "رفع MP3 متعدد" else "Bulk MP3",
+                            color = colors.purple,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelLarge,
@@ -730,9 +774,9 @@ fun AdminScreen(
                                     )
                                 }
                                 val mediaLabels = if (strings.language == AppLanguage.AR) {
-                                    listOf("كل الأنواع", "يوتيوب", "صوتي")
+                                    listOf("كل الأنواع", "يوتيوب", "صوتي", "SoundCloud")
                                 } else {
-                                    listOf("All Types", "YouTube", "Audio")
+                                    listOf("All Types", "YouTube", "Audio", "SoundCloud")
                                 }
                                 mediaLabels.forEachIndexed { idx, label ->
                                     FilterChip(
@@ -1051,9 +1095,17 @@ fun AdminScreen(
                                                 )
                                             } else {
                                                 Icon(
-                                                    imageVector = if (song.isAudioFile) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
+                                                    imageVector = when {
+                                                        song.isAudioFile -> Icons.Rounded.GraphicEq
+                                                        song.isSoundCloud -> Icons.Rounded.Cloud
+                                                        else -> Icons.Rounded.PlayArrow
+                                                    },
                                                     contentDescription = null,
-                                                    tint = if (song.isAudioFile) colors.purple else colors.textSecondary,
+                                                    tint = when {
+                                                        song.isAudioFile -> colors.purple
+                                                        song.isSoundCloud -> Color(0xFFFF7A00)
+                                                        else -> colors.textSecondary
+                                                    },
                                                 )
                                             }
                                         }
@@ -1101,6 +1153,19 @@ fun AdminScreen(
                                                             text = strings.audioBadge,
                                                             style = MaterialTheme.typography.labelSmall,
                                                             color = colors.purple,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                        )
+                                                    }
+                                                } else if (song.isSoundCloud) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(50),
+                                                        color = Color(0xFFFF7A00).copy(alpha = 0.22f),
+                                                    ) {
+                                                        Text(
+                                                            text = "SoundCloud",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = Color(0xFFFF7A00),
                                                             fontWeight = FontWeight.Bold,
                                                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                                         )
@@ -1710,6 +1775,39 @@ fun AdminScreen(
         )
     }
 
+    if (showSoundCloudImportDialog) {
+        val existingScUrls = remember(catalog.allAdminSongs) {
+            catalog.allAdminSongs
+                .filter { it.isSoundCloud && !it.trackUrl.isNullOrBlank() }
+                .map { normalizeSoundCloudUrl(it.trackUrl.orEmpty()) }
+                .toSet()
+        }
+        SoundCloudPlaylistImportDialog(
+            categories = sortedCategories,
+            existingNormalizedTrackUrls = existingScUrls,
+            adminState = adminState,
+            onImportDrafts = { tracks, catId ->
+                onImportSoundCloudDrafts(tracks, catId) {
+                    showSoundCloudImportDialog = false
+                }
+            },
+            onDismiss = { showSoundCloudImportDialog = false },
+        )
+    }
+
+    if (showBulkMp3Dialog) {
+        BulkMp3UploadDialog(
+            categories = sortedCategories,
+            adminState = adminState,
+            onUploadAll = { items, catId, perm, publishNow, confirmedNoMusic ->
+                onUploadBulkMp3Files(items, catId, perm, publishNow, confirmedNoMusic) {
+                    showBulkMp3Dialog = false
+                }
+            },
+            onDismiss = { showBulkMp3Dialog = false },
+        )
+    }
+
     if (showBulkMoveDialog) {
         BulkMoveCategoryDialog(
             selectedCount = selectedSongIds.size,
@@ -2269,9 +2367,10 @@ private fun SongEditorDialog(
     var title by remember { mutableStateOf(initialSong.title) }
     var youtubeInput by remember {
         mutableStateOf(
-            if (initialSong.youtubeId.isNotBlank()) initialSong.youtubeUrl else ""
+            if (initialSong.isYouTube && initialSong.youtubeId.isNotBlank()) initialSong.youtubeUrl else ""
         )
     }
+    var trackUrl by remember { mutableStateOf(initialSong.trackUrl.orEmpty()) }
     var audioUrl by remember { mutableStateOf(initialSong.audioUrl.orEmpty()) }
     var audioStoragePath by remember { mutableStateOf(initialSong.audioStoragePath.orEmpty()) }
     var pickedAudioBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -2390,7 +2489,9 @@ private fun SongEditorDialog(
                     color = colors.textSecondary,
                 )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FilterChip(
@@ -2404,7 +2505,6 @@ private fun SongEditorDialog(
                                 text = if (strings.language == AppLanguage.AR) "يوتيوب" else "YouTube",
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
@@ -2415,7 +2515,6 @@ private fun SongEditorDialog(
                         ),
                         border = null,
                         modifier = Modifier
-                            .weight(1f)
                             .heightIn(min = 48.dp)
                             .testTag("editor_type_youtube"),
                     )
@@ -2440,7 +2539,6 @@ private fun SongEditorDialog(
                                 text = if (strings.language == AppLanguage.AR) "ملف صوتي" else "Audio File",
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
@@ -2451,83 +2549,150 @@ private fun SongEditorDialog(
                         ),
                         border = null,
                         modifier = Modifier
-                            .weight(1f)
                             .heightIn(min = 48.dp)
                             .testTag("editor_type_audio"),
                     )
+                    FilterChip(
+                        selected = mediaType == SongMediaType.SOUNDCLOUD,
+                        onClick = {
+                            mediaType = SongMediaType.SOUNDCLOUD
+                            localError = null
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Cloud,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = "SoundCloud",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Color(0xFFFF7A00),
+                            selectedLabelColor = Color.White,
+                            containerColor = colors.cardElevated,
+                            labelColor = colors.textSecondary,
+                        ),
+                        border = null,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("editor_type_soundcloud"),
+                    )
                 }
 
-                if (mediaType == SongMediaType.YOUTUBE) {
-                    OutlinedTextField(
-                        value = youtubeInput,
-                        onValueChange = {
-                            youtubeInput = it
-                            localError = null
-                        },
-                        label = { Text("رابط يوتيوب أو معرّف الفيديو (youtube_id)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Button(
-                        onClick = { onFetchYouTubeMeta(youtubeInput) },
-                        enabled = youtubeInput.isNotBlank() && !adminState.isFetchingYouTubeMeta,
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.turquoise, contentColor = NavyDeep),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        if (adminState.isFetchingYouTubeMeta) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = NavyDeep)
-                        } else {
-                            Text("جلب العنوان والصورة من يوتيوب", fontWeight = FontWeight.Bold)
+                when (mediaType) {
+                    SongMediaType.YOUTUBE -> {
+                        OutlinedTextField(
+                            value = youtubeInput,
+                            onValueChange = {
+                                youtubeInput = it
+                                localError = null
+                            },
+                            label = { Text("رابط يوتيوب أو معرّف الفيديو (youtube_id)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            onClick = { onFetchYouTubeMeta(youtubeInput) },
+                            enabled = youtubeInput.isNotBlank() && !adminState.isFetchingYouTubeMeta,
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.turquoise, contentColor = NavyDeep),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (adminState.isFetchingYouTubeMeta) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), color = NavyDeep)
+                            } else {
+                                Text("جلب العنوان والصورة من يوتيوب", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.purple.copy(alpha = 0.16f),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = "هذا النوع يعمل في الخلفية عبر Media3 ويمكن تنزيله للاستماع بدون إنترنت. حقل المصدر والإذن إلزامي.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textPrimary,
-                            modifier = Modifier.padding(10.dp),
+                    SongMediaType.SOUNDCLOUD -> {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFFFF7A00).copy(alpha = 0.16f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "يعمل بالمشغل الرسمي الظاهر لـ SoundCloud فقط داخل WebView بدون تنزيل أو تشغيل في الخلفية.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textPrimary,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                        OutlinedTextField(
+                            value = trackUrl,
+                            onValueChange = {
+                                trackUrl = it
+                                localError = null
+                            },
+                            label = { Text("رابط مقطع SoundCloud (track_url) *") },
+                            placeholder = { Text("https://soundcloud.com/...") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("editor_soundcloud_url_input"),
+                        )
+                        OutlinedTextField(
+                            value = thumbnailUrl,
+                            onValueChange = { thumbnailUrl = it },
+                            label = { Text("رابط صورة الغلاف (اختياري)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    Button(
-                        onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
-                        enabled = !adminState.isUploadingAudio,
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.purple, contentColor = Color.White),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("admin_pick_audio_btn"),
-                    ) {
-                        if (adminState.isUploadingAudio) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("جاري الرفع إلى Supabase Storage...", fontWeight = FontWeight.Bold)
-                        } else {
-                            Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("اختيار ورفع ملف صوتي (MP3/M4A)", fontWeight = FontWeight.Bold)
+                    SongMediaType.AUDIO -> {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.purple.copy(alpha = 0.16f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "هذا النوع يعمل في الخلفية عبر Media3 ويمكن تنزيله للاستماع بدون إنترنت. حقل المصدر والإذن إلزامي.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textPrimary,
+                                modifier = Modifier.padding(10.dp),
+                            )
                         }
+                        Button(
+                            onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                            enabled = !adminState.isUploadingAudio,
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.purple, contentColor = Color.White),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_pick_audio_btn"),
+                        ) {
+                            if (adminState.isUploadingAudio) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("جاري الرفع إلى Supabase Storage...", fontWeight = FontWeight.Bold)
+                            } else {
+                                Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("اختيار ورفع ملف صوتي (MP3/M4A)", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        OutlinedTextField(
+                            value = audioUrl,
+                            onValueChange = {
+                                audioUrl = it
+                                localError = null
+                            },
+                            label = { Text("رابط الملف الصوتي (audio_url) *") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = thumbnailUrl,
+                            onValueChange = { thumbnailUrl = it },
+                            label = { Text("رابط صورة الغلاف (اختياري)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
-                    OutlinedTextField(
-                        value = audioUrl,
-                        onValueChange = {
-                            audioUrl = it
-                            localError = null
-                        },
-                        label = { Text("رابط الملف الصوتي (audio_url) *") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = thumbnailUrl,
-                        onValueChange = { thumbnailUrl = it },
-                        label = { Text("رابط صورة الغلاف (اختياري)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
 
                 if (thumbnailUrl.isNotBlank()) {
@@ -2711,23 +2876,33 @@ private fun SongEditorDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val vid = if (mediaType == SongMediaType.YOUTUBE) {
-                        val extracted = YouTubeHelper.extractVideoId(youtubeInput)
-                        if (extracted == null) {
-                            localError = "يرجى إدخال رابط يوتيوب أو معرّف صحيح"
-                            return@Button
+                    val vid = when (mediaType) {
+                        SongMediaType.YOUTUBE -> {
+                            val extracted = YouTubeHelper.extractVideoId(youtubeInput)
+                            if (extracted == null) {
+                                localError = "يرجى إدخال رابط يوتيوب أو معرّف صحيح"
+                                return@Button
+                            }
+                            extracted
                         }
-                        extracted
-                    } else {
-                        if (audioUrl.isBlank()) {
-                            localError = "يرجى رفع ملف صوتي أو إدخال رابط الصوت"
-                            return@Button
+                        SongMediaType.SOUNDCLOUD -> {
+                            if (trackUrl.isBlank() || !isValidSoundCloudUrl(trackUrl)) {
+                                localError = "يرجى إدخال رابط SoundCloud صحيح"
+                                return@Button
+                            }
+                            ""
                         }
-                        if (sourcePermission.isBlank()) {
-                            localError = "حقل المصدر والإذن (source_permission) إلزامي للملفات الصوتية"
-                            return@Button
+                        SongMediaType.AUDIO -> {
+                            if (audioUrl.isBlank()) {
+                                localError = "يرجى رفع ملف صوتي أو إدخال رابط الصوت"
+                                return@Button
+                            }
+                            if (sourcePermission.isBlank()) {
+                                localError = "حقل المصدر والإذن (source_permission) إلزامي للملفات الصوتية"
+                                return@Button
+                            }
+                            ""
                         }
-                        ""
                     }
                     if (title.isBlank()) {
                         localError = "يرجى إدخال عنوان النشيد"
@@ -2743,7 +2918,9 @@ private fun SongEditorDialog(
                             categoryId = categoryId,
                             title = title.trim(),
                             mediaType = mediaType,
+                            source = mediaType.rawValue,
                             youtubeId = vid,
+                            trackUrl = if (mediaType == SongMediaType.SOUNDCLOUD) trackUrl.trim() else null,
                             audioUrl = if (mediaType == SongMediaType.AUDIO) audioUrl.trim() else null,
                             audioStoragePath = if (mediaType == SongMediaType.AUDIO) audioStoragePath.trim().ifBlank { null } else null,
                             thumbnailUrl = if (mediaType == SongMediaType.YOUTUBE) {
