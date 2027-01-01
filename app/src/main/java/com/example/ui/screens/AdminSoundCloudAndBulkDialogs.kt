@@ -535,6 +535,9 @@ fun SoundCloudPlaylistImportDialog(
 fun BulkMp3UploadDialog(
     categories: List<Category>,
     adminState: AdminUiState,
+    onGenerateCoverForItem: suspend (String) -> Result<String> = {
+        Result.failure(IllegalStateException("غير مهيأ"))
+    },
     onExtractLyricsForItem: suspend (BulkMp3Item) -> Result<String> = {
         Result.failure(IllegalStateException("غير مهيأ"))
     },
@@ -555,6 +558,7 @@ fun BulkMp3UploadDialog(
     var selectedItems by remember { mutableStateOf<List<BulkMp3Item>>(emptyList()) }
     var sharedCoverUri by remember { mutableStateOf<String?>(null) }
     var activeCoverTargetId by remember { mutableStateOf<String?>(null) }
+    var generatingCoverItemId by remember { mutableStateOf<String?>(null) }
     var extractingItemId by remember { mutableStateOf<String?>(null) }
     var itemErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var isReadingMeta by remember { mutableStateOf(false) }
@@ -601,7 +605,7 @@ fun BulkMp3UploadDialog(
         activeCoverTargetId = null
     }
 
-    val isBusy = isReadingMeta || adminState.isUploadingBulkMp3 || extractingItemId != null
+    val isBusy = isReadingMeta || adminState.isUploadingBulkMp3 || extractingItemId != null || generatingCoverItemId != null
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
@@ -849,11 +853,13 @@ fun BulkMp3UploadDialog(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.textSecondary,
                                     )
-                                    // Per-item cover thumbnail + picker
+                                    // Per-item cover thumbnail + pick / AI generate / AI lyrics actions
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         if (!item.coverUriString.isNullOrBlank()) {
                                             AsyncImage(
@@ -887,6 +893,52 @@ fun BulkMp3UploadDialog(
                                                 color = colors.turquoise,
                                             )
                                         }
+                                        val isGeneratingCoverThis = generatingCoverItemId == item.id
+                                        TextButton(
+                                            onClick = {
+                                                generatingCoverItemId = item.id
+                                                itemErrors = itemErrors - item.id
+                                                scope.launch {
+                                                    val res = onGenerateCoverForItem(item.title)
+                                                    if (res.isSuccess) {
+                                                        val uriStr = res.getOrThrow()
+                                                        selectedItems = selectedItems.map {
+                                                            if (it.id == item.id) it.copy(coverUriString = uriStr) else it
+                                                        }
+                                                    } else {
+                                                        itemErrors = itemErrors + (
+                                                            item.id to (res.exceptionOrNull()?.message ?: "تعذر إنشاء صورة الغلاف")
+                                                        )
+                                                    }
+                                                    generatingCoverItemId = null
+                                                }
+                                            },
+                                            enabled = !isBusy,
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("bulk_mp3_generate_cover_${item.id}"),
+                                        ) {
+                                            if (isGeneratingCoverThis) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(14.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = colors.yellow,
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.AutoAwesome,
+                                                    contentDescription = null,
+                                                    tint = colors.yellow,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = if (isGeneratingCoverThis) "جاري..." else "إنشاء صورة",
+                                                color = colors.yellow,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
                                         if (adminState.hasSavedGeminiApiKey) {
                                             val isExtractingThis = extractingItemId == item.id
                                             TextButton(
@@ -902,7 +954,7 @@ fun BulkMp3UploadDialog(
                                                             }
                                                         } else {
                                                             itemErrors = itemErrors + (
-                                                                item.id to (res.exceptionOrNull()?.message ?: "تعذر استخراج الكلمات")
+                                                                item.id to (res.exceptionOrNull()?.message ?: "تعذر كتابة الكلمات")
                                                             )
                                                         }
                                                         extractingItemId = null
@@ -929,7 +981,7 @@ fun BulkMp3UploadDialog(
                                                 }
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text(
-                                                    text = if (isExtractingThis) "جاري الاستخراج..." else "استخراج الكلمات",
+                                                    text = if (isExtractingThis) "جاري الكتابة..." else "كتابة الكلمات",
                                                     color = colors.purple,
                                                     fontWeight = FontWeight.Bold,
                                                 )

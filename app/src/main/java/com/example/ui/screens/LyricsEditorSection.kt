@@ -227,7 +227,7 @@ fun LyricsEditorSection(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("استخراج الكلمات", fontWeight = FontWeight.Bold)
+                                Text("كتابة الكلمات", fontWeight = FontWeight.Bold)
                             }
                         }
 

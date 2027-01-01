@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
@@ -179,6 +180,10 @@ fun AdminScreen(
     onUploadBulkMp3Files: (List<BulkMp3Item>, String?, String, Boolean, Boolean, () -> Unit) -> Unit = { _, _, _, _, _, _ -> },
     onResetBulkOperation: () -> Unit = {},
     onUploadCover: (String, ByteArray, String) -> Unit = { _, _, _ -> },
+    onGenerateCover: (String) -> Unit = {},
+    onGenerateCoverForBulkItem: suspend (String) -> Result<String> = {
+        Result.failure(IllegalStateException("غير مهيأ"))
+    },
     onExtractLyricsForBulkItem: suspend (BulkMp3Item) -> Result<String> = {
         Result.failure(IllegalStateException("غير مهيأ"))
     },
@@ -1664,6 +1669,7 @@ fun AdminScreen(
             onFetchYouTubeMeta = onFetchYouTubeMeta,
             onUploadAudio = onUploadAudio,
             onUploadCover = onUploadCover,
+            onGenerateCover = onGenerateCover,
             onShowMessage = onShowMessage,
             initialSavedGeminiApiKey = remember { getSavedGeminiApiKey() },
             onSaveGeminiApiKey = onSaveGeminiApiKey,
@@ -1813,6 +1819,7 @@ fun AdminScreen(
         BulkMp3UploadDialog(
             categories = sortedCategories,
             adminState = adminState,
+            onGenerateCoverForItem = onGenerateCoverForBulkItem,
             onExtractLyricsForItem = onExtractLyricsForBulkItem,
             onUploadAll = { items, catId, perm, publishNow, confirmedNoMusic ->
                 onUploadBulkMp3Files(items, catId, perm, publishNow, confirmedNoMusic) {
@@ -2384,6 +2391,7 @@ private fun SongEditorDialog(
     onFetchYouTubeMeta: (String) -> Unit,
     onUploadAudio: (String, ByteArray, String) -> Unit,
     onUploadCover: (String, ByteArray, String) -> Unit,
+    onGenerateCover: (String) -> Unit,
     onShowMessage: (String) -> Unit,
     initialSavedGeminiApiKey: String,
     onSaveGeminiApiKey: (String) -> Unit,
@@ -2744,29 +2752,68 @@ private fun SongEditorDialog(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        OutlinedButton(
-                            onClick = {
-                                coverPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                                )
-                            },
-                            enabled = !adminState.isUploadingCover,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("admin_pick_cover_btn"),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (adminState.isUploadingCover) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("جاري رفع صورة الغلاف...")
-                            } else {
-                                Icon(Icons.Rounded.Image, contentDescription = null, tint = colors.turquoise)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("اختيار ورفع صورة الغلاف", color = colors.turquoise, fontWeight = FontWeight.Bold)
+                            OutlinedButton(
+                                onClick = {
+                                    coverPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                },
+                                enabled = !adminState.isUploadingCover && !adminState.isGeneratingCover,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_pick_cover_btn"),
+                            ) {
+                                if (adminState.isUploadingCover) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("جاري الرفع...", maxLines = 1)
+                                } else {
+                                    Icon(Icons.Rounded.Image, contentDescription = null, tint = colors.turquoise, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("رفع غلاف", color = colors.turquoise, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    onGenerateCover(title.ifBlank { "نشيد أطفال" })
+                                },
+                                enabled = !adminState.isGeneratingCover && !adminState.isUploadingCover,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.yellow,
+                                    contentColor = NavyDeep,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_generate_cover_btn"),
+                            ) {
+                                if (adminState.isGeneratingCover) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = NavyDeep,
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("جاري الإنشاء...", maxLines = 1)
+                                } else {
+                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("إنشاء صورة", fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
                             }
                         }
+                        Text(
+                            text = "يُنشئ «إنشاء صورة» غلاف أطفال أصلياً عبر Gemini (بدون شخصيات أو شعارات معروفة)، وفي حال التعذر يُصمّم غلافاً ملوناً بالاسم داخل التطبيق.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
+                        )
                         OutlinedTextField(
                             value = thumbnailUrl,
                             onValueChange = { thumbnailUrl = it },

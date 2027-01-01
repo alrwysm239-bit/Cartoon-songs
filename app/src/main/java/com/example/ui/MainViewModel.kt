@@ -41,6 +41,7 @@ import com.example.data.model.SyncedLyricsHelper
 import com.example.data.model.UserPlaylist
 import com.example.data.network.AppUpdateInfo
 import com.example.data.network.AppUpdater
+import com.example.data.network.GeminiImageHelper
 import com.example.data.network.GeminiLyricsHelper
 import com.example.data.network.NetworkMonitor
 import com.example.data.network.PlaylistPreviewItem
@@ -124,6 +125,7 @@ data class AdminUiState(
     val isImportingBatch: Boolean = false,
     val isUploadingAudio: Boolean = false,
     val isUploadingCover: Boolean = false,
+    val isGeneratingCover: Boolean = false,
     val authError: String? = null,
     val statusMessage: String? = null,
     val fetchedYouTubeMeta: YouTubeOEmbedInfo? = null,
@@ -256,10 +258,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val visiblePublishedSongs: StateFlow<List<Song>> = _catalogState.combine(settings) { catState, s ->
-        catState.publishedSongs.filterNot { song ->
-            song.id in s.hiddenSongIds || (song.categoryId != null && song.categoryId in s.hiddenCategoryIds)
-        }
+    val visiblePublishedSongs: StateFlow<List<Song>> = combine(
+        _catalogState,
+        settings,
+        audioDownloadManager.downloadedCoverPaths,
+    ) { catState, s, localCovers ->
+        catState.publishedSongs
+            .filterNot { song ->
+                song.id in s.hiddenSongIds || (song.categoryId != null && song.categoryId in s.hiddenCategoryIds)
+            }
+            .map { song ->
+                val localCover = if (song.isAudioFile) localCovers[song.id] else null
+                if (!localCover.isNullOrBlank() && catState.isOffline) {
+                    song.copy(thumbnailUrl = localCover)
+                } else {
+                    song
+                }
+            }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val activeAnnouncement: StateFlow<AppAnnouncement?> = _catalogState.combine(dismissedAnnouncementId) { catState, dismissedId ->
@@ -270,7 +285,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val downloadedAudioIds: StateFlow<Set<String>> = audioDownloadManager.downloadedSongIds
+    val downloadedCoverPaths: StateFlow<Map<String, String>> = audioDownloadManager.downloadedCoverPaths
+    val offlineStorageBytes: StateFlow<Long> = audioDownloadManager.totalStorageBytes
     val audioDownloadProgress: StateFlow<Map<String, Float>> = audioDownloadManager.downloadProgress
+
+    private val _isDownloadingAll = MutableStateFlow(false)
+    val isDownloadingAll: StateFlow<Boolean> = _isDownloadingAll.asStateFlow()
+
+    private val _downloadAllCompleted = MutableStateFlow(0)
+    val downloadAllCompleted: StateFlow<Int> = _downloadAllCompleted.asStateFlow()
+
+    private val _downloadAllTotal = MutableStateFlow(0)
+    val downloadAllTotal: StateFlow<Int> = _downloadAllTotal.asStateFlow()
 
     val isSupabaseConfigured: Boolean
         get() = supabaseRepo.isConfigured
@@ -374,16 +400,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 ensureInitialPlayerSong(songs)
             } else {
-                val finalSongs = songsResult.getOrNull()
+                val offlineSongs = audioDownloadManager.getOfflineSongs()
+                val rawSongs = songsResult.getOrNull()
                     ?: cachedSongs
                     ?: emptyList()
+                val offlineById = offlineSongs.associateBy { it.id }
+                val mergedSongs = rawSongs.map { song ->
+                    val offline = offlineById[song.id]
+                    if (offline != null) {
+                        song.copy(
+                            thumbnailUrl = if (!networkMonitor.isCurrentlyOnline()) {
+                                offline.thumbnailUrl ?: song.thumbnailUrl
+                            } else {
+                                song.thumbnailUrl ?: offline.thumbnailUrl
+                            },
+                            lyrics = song.lyrics?.takeIf { it.isNotBlank() } ?: offline.lyrics,
+                            syncedLyrics = song.syncedLyrics?.takeIf { it.isNotBlank() } ?: offline.syncedLyrics,
+                        )
+                    } else {
+                        song
+                    }
+                }
+                val existingIds = mergedSongs.map { it.id }.toSet()
+                val finalSongs = mergedSongs + offlineSongs.filterNot { it.id in existingIds }
+
                 if (songsResult.isSuccess) {
-                    localRepo.saveCachedCatalog(finalCats, finalSongs)
+                    localRepo.saveCachedCatalog(finalCats, rawSongs)
                 }
                 val errorText = when {
-                    categoriesResult.isFailure && cachedCats.isEmpty() ->
+                    categoriesResult.isFailure && cachedCats.isEmpty() && offlineSongs.isEmpty() ->
                         categoriesResult.exceptionOrNull()?.message ?: "تعذر جلب الأقسام من Supabase"
-                    songsResult.isFailure && cachedSongs.isNullOrEmpty() ->
+                    songsResult.isFailure && cachedSongs.isNullOrEmpty() && offlineSongs.isEmpty() ->
                         songsResult.exceptionOrNull()?.message ?: "تعذر جلب الأناشيد من Supabase"
                     else -> "تم عرض النسخة المحفوظة لعدم توفر الاتصال بالسحابة"
                 }
@@ -623,11 +670,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val meta = MediaMetadata.Builder()
                     .setTitle(candidate.title)
                     .setArtist(categoriesById[candidate.categoryId]?.name ?: "بدون موسيقى")
-                if (candidate.effectiveThumbnailUrl.isNotBlank()) {
-                    runCatching { Uri.parse(candidate.effectiveThumbnailUrl) }.getOrNull()?.let { artUri ->
-                        meta.setArtworkUri(artUri)
-                    }
-                }
+                audioDownloadManager.getPlayableCoverUri(candidate.id, candidate.effectiveThumbnailUrl)
+                    ?.let { artUri -> meta.setArtworkUri(artUri) }
                 candidate.id to MediaItem.Builder()
                     .setMediaId(candidate.id)
                     .setUri(uri)
@@ -642,11 +686,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val metadataBuilder = MediaMetadata.Builder()
                     .setTitle(song.title)
                     .setArtist(catName ?: "بدون موسيقى")
-                if (song.effectiveThumbnailUrl.isNotBlank()) {
-                    runCatching { Uri.parse(song.effectiveThumbnailUrl) }.getOrNull()?.let { artUri ->
-                        metadataBuilder.setArtworkUri(artUri)
-                    }
-                }
+                audioDownloadManager.getPlayableCoverUri(song.id, song.effectiveThumbnailUrl)
+                    ?.let { artUri -> metadataBuilder.setArtworkUri(artUri) }
                 listOf(
                     MediaItem.Builder()
                         .setMediaId(song.id)
@@ -920,12 +961,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun downloadAudioSong(song: Song) {
         if (!song.isAudioFile || song.audioUrl.isNullOrBlank()) return
         viewModelScope.launch {
-            val res = audioDownloadManager.downloadAudio(song.id, song.audioUrl)
+            val res = audioDownloadManager.downloadAudio(song.id, song.audioUrl, song)
             if (res.isSuccess) {
-                showMessage("تم حفظ النشيد الصوتي للاستماع بدون إنترنت")
+                showMessage("تم حفظ النشيد والغلاف والكلمات للاستماع بدون إنترنت")
             } else {
                 showMessage(res.exceptionOrNull()?.message ?: "تعذر تنزيل الملف الصوتي")
             }
+        }
+    }
+
+    fun downloadAllAudioSongs(songs: List<Song>) {
+        if (_isDownloadingAll.value) return
+        val targets = songs.filter {
+            it.isAudioFile && !it.audioUrl.isNullOrBlank() && it.id !in downloadedAudioIds.value
+        }
+        if (targets.isEmpty()) {
+            showMessage("جميع الأناشيد الصوتية منزّلة بالفعل")
+            return
+        }
+        viewModelScope.launch {
+            _isDownloadingAll.value = true
+            _downloadAllTotal.value = targets.size
+            _downloadAllCompleted.value = 0
+            var succeeded = 0
+            var failed = 0
+            for (song in targets) {
+                val res = audioDownloadManager.downloadAudio(song.id, song.audioUrl.orEmpty(), song)
+                if (res.isSuccess) succeeded++ else failed++
+                _downloadAllCompleted.value = succeeded + failed
+            }
+            _isDownloadingAll.value = false
+            val msg = if (failed == 0) {
+                "تم تنزيل $succeeded نشيد للاستماع بدون إنترنت"
+            } else {
+                "تم تنزيل $succeeded وفشل $failed من أصل ${targets.size}"
+            }
+            showMessage(msg)
         }
     }
 
@@ -933,6 +1004,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             audioDownloadManager.deleteDownload(songId)
             showMessage("تم حذف الملف الصوتي المحفوظ")
+        }
+    }
+
+    fun deleteAllDownloadedAudio() {
+        viewModelScope.launch {
+            audioDownloadManager.deleteAllDownloads()
+            showMessage("تم حذف جميع الأناشيد المنزّلة وتفريغ المساحة")
         }
     }
 
@@ -1715,6 +1793,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+        }
+    }
+
+    fun generateCoverForAdmin(songTitle: String) {
+        viewModelScope.launch {
+            _adminState.update { it.copy(isGeneratingCover = true, statusMessage = null) }
+            val generated = GeminiImageHelper.generateCoverForTitle(
+                apiKey = secureKeyStore.loadGeminiApiKey(),
+                songTitle = songTitle,
+            )
+            val token = ensureValidAdminToken().getOrElse { err ->
+                // Even if session expired, save locally to cacheDir won't upload; inform admin clearly
+                _adminState.update {
+                    it.copy(
+                        isGeneratingCover = false,
+                        statusMessage = err.message ?: "انتهت جلسة الأدمن، يرجى تسجيل الدخول لرفع الغلاف",
+                    )
+                }
+                return@launch
+            }
+            val uploadRes = supabaseRepo.uploadCoverImageAdmin(
+                accessToken = token,
+                originalFileName = generated.fileName,
+                bytes = generated.bytes,
+                mimeType = generated.mimeType,
+            )
+            if (uploadRes.isSuccess) {
+                val uploaded = uploadRes.getOrThrow()
+                _adminState.update {
+                    it.copy(
+                        isGeneratingCover = false,
+                        uploadedCoverUrl = uploaded.publicUrl,
+                        statusMessage = generated.note ?: "تم إنشاء ورفع صورة الغلاف بنجاح",
+                    )
+                }
+            } else {
+                _adminState.update {
+                    it.copy(
+                        isGeneratingCover = false,
+                        statusMessage = uploadRes.exceptionOrNull()?.message
+                            ?: "تم إنشاء الغلاف ولكن تعذر رفعه إلى Supabase Storage",
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun generateCoverForBulkItem(songTitle: String): Result<String> {
+        return runCatching {
+            val generated = GeminiImageHelper.generateCoverForTitle(
+                apiKey = secureKeyStore.loadGeminiApiKey(),
+                songTitle = songTitle,
+            )
+            val dir = File(getApplication<Application>().cacheDir, "generated_covers").apply {
+                if (!exists()) mkdirs()
+            }
+            val target = File(dir, generated.fileName)
+            target.writeBytes(generated.bytes)
+            Uri.fromFile(target).toString()
         }
     }
 

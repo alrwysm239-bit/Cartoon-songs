@@ -122,6 +122,10 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
     val isBedtimeActive by viewModel.isBedtimeActive.collectAsStateWithLifecycle()
     val downloadedAudioIds by viewModel.downloadedAudioIds.collectAsStateWithLifecycle()
     val audioDownloadProgress by viewModel.audioDownloadProgress.collectAsStateWithLifecycle()
+    val offlineStorageBytes by viewModel.offlineStorageBytes.collectAsStateWithLifecycle()
+    val isDownloadingAll by viewModel.isDownloadingAll.collectAsStateWithLifecycle()
+    val downloadAllCompleted by viewModel.downloadAllCompleted.collectAsStateWithLifecycle()
+    val downloadAllTotal by viewModel.downloadAllTotal.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -328,6 +332,10 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 isBedtimeActive = isBedtimeActive,
                                 downloadedAudioIds = downloadedAudioIds,
                                 audioDownloadProgress = audioDownloadProgress,
+                                offlineStorageBytes = offlineStorageBytes,
+                                isDownloadingAll = isDownloadingAll,
+                                downloadAllCompleted = downloadAllCompleted,
+                                downloadAllTotal = downloadAllTotal,
                                 onRetry = { viewModel.refreshCatalog() },
                                 onCategoryClick = { cat ->
                                     navController.navigate(AppRoutes.category(cat.id))
@@ -346,6 +354,8 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                     viewModel.createPlaylist(name, songId)
                                 },
                                 onToggleDownloadAudio = ::handleToggleDownloadAudio,
+                                onDownloadAllAudio = { viewModel.downloadAllAudioSongs(it) },
+                                onDeleteAllDownloads = { viewModel.deleteAllDownloadedAudio() },
                                 onUnlockDailyLimit = {
                                     viewModel.resetTodayWatchTime()
                                 },
@@ -377,7 +387,11 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                             val category = visibleCategories.firstOrNull { it.id == catId }
                                 ?: catalog.categories.firstOrNull { it.id == catId }
                             if (category != null) {
-                                val catSongs = visibleSongs.filter { it.categoryId == catId }
+                                val catSongs = if (category.name.contains("بدون إنترنت")) {
+                                    visibleSongs.filter { it.isAudioFile }
+                                } else {
+                                    visibleSongs.filter { it.categoryId == catId }
+                                }
                                 CategoryScreen(
                                     category = category,
                                     songs = catSongs,
@@ -388,6 +402,10 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                     playlists = playlists,
                                     downloadedAudioIds = downloadedAudioIds,
                                     audioDownloadProgress = audioDownloadProgress,
+                                    offlineStorageBytes = offlineStorageBytes,
+                                    isDownloadingAll = isDownloadingAll,
+                                    downloadAllCompleted = downloadAllCompleted,
+                                    downloadAllTotal = downloadAllTotal,
                                     onBack = { navController.popBackStack() },
                                     onPlaySong = { song, queue ->
                                         ensureNotificationPermissionForAudio(song)
@@ -410,6 +428,8 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                         viewModel.createPlaylist(name, songId)
                                     },
                                     onToggleDownloadAudio = ::handleToggleDownloadAudio,
+                                    onDownloadAllAudio = { viewModel.downloadAllAudioSongs(it) },
+                                    onDeleteAllDownloads = { viewModel.deleteAllDownloadedAudio() },
                                     bottomContentPadding = bottomPadding,
                                 )
                             }
@@ -649,6 +669,12 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 },
                                 onUploadCover = { name, bytes, mime ->
                                     viewModel.uploadCoverImageForAdmin(name, bytes, mime)
+                                },
+                                onGenerateCover = { songTitle ->
+                                    viewModel.generateCoverForAdmin(songTitle)
+                                },
+                                onGenerateCoverForBulkItem = { songTitle ->
+                                    viewModel.generateCoverForBulkItem(songTitle)
                                 },
                                 onExtractLyricsForBulkItem = { item ->
                                     viewModel.extractLyricsForBulkItem(item)

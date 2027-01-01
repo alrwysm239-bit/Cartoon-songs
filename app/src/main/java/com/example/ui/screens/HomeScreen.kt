@@ -74,6 +74,7 @@ import com.example.ui.components.DailyLimitReachedBanner
 import com.example.ui.components.KidAvatarImage
 import com.example.ui.components.KidProfileDialog
 import com.example.ui.components.OfflineAndErrorBanner
+import com.example.ui.components.OfflineAudioControlCard
 import com.example.ui.components.SongListCard
 import com.example.ui.components.SuggestNasheedDialog
 import com.example.ui.components.parseHexColor
@@ -102,6 +103,10 @@ fun HomeScreen(
     isBedtimeActive: Boolean,
     downloadedAudioIds: Set<String> = emptySet(),
     audioDownloadProgress: Map<String, Float> = emptyMap(),
+    offlineStorageBytes: Long = 0L,
+    isDownloadingAll: Boolean = false,
+    downloadAllCompleted: Int = 0,
+    downloadAllTotal: Int = 0,
     onRetry: () -> Unit,
     onCategoryClick: (Category) -> Unit,
     onPlaySong: (Song, List<Song>) -> Unit,
@@ -110,6 +115,8 @@ fun HomeScreen(
     onAddSongToPlaylist: (String, String) -> Unit,
     onCreatePlaylistWithSong: (String, String) -> Unit,
     onToggleDownloadAudio: (Song) -> Unit = {},
+    onDownloadAllAudio: (List<Song>) -> Unit = {},
+    onDeleteAllDownloads: () -> Unit = {},
     onUnlockDailyLimit: () -> Unit,
     onUnlockBedtime: () -> Unit,
     onSaveKidProfile: (String, String) -> Unit,
@@ -783,6 +790,18 @@ fun HomeScreen(
                 }
             }
             if (audioWithLyricsSongs.isNotEmpty()) {
+                item(key = "home_offline_control_card") {
+                    OfflineAudioControlCard(
+                        audioSongs = audioWithLyricsSongs,
+                        downloadedAudioIds = downloadedAudioIds,
+                        offlineStorageBytes = offlineStorageBytes,
+                        isDownloadingAll = isDownloadingAll,
+                        downloadAllCompleted = downloadAllCompleted,
+                        downloadAllTotal = downloadAllTotal,
+                        onDownloadAll = onDownloadAllAudio,
+                        onDeleteAllDownloads = onDeleteAllDownloads,
+                    )
+                }
                 itemsIndexed(
                     audioWithLyricsSongs,
                     key = { _, item -> "audio_lyrics_${item.id}" },

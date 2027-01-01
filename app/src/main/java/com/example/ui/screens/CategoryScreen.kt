@@ -50,6 +50,7 @@ import com.example.data.model.SongSortOption
 import com.example.data.model.UserPlaylist
 import com.example.data.model.parseIsoTimestampMillis
 import com.example.ui.components.AddToPlaylistDialog
+import com.example.ui.components.OfflineAudioControlCard
 import com.example.ui.components.SongListCard
 import com.example.ui.components.parseHexColor
 import com.example.ui.theme.LocalAppColors
@@ -68,6 +69,10 @@ fun CategoryScreen(
     playlists: List<UserPlaylist>,
     downloadedAudioIds: Set<String> = emptySet(),
     audioDownloadProgress: Map<String, Float> = emptyMap(),
+    offlineStorageBytes: Long = 0L,
+    isDownloadingAll: Boolean = false,
+    downloadAllCompleted: Int = 0,
+    downloadAllTotal: Int = 0,
     onBack: () -> Unit,
     onPlaySong: (Song, List<Song>) -> Unit,
     onPlayAll: (List<Song>) -> Unit,
@@ -76,6 +81,8 @@ fun CategoryScreen(
     onAddSongToPlaylist: (String, String) -> Unit,
     onCreatePlaylistWithSong: (String, String) -> Unit,
     onToggleDownloadAudio: (Song) -> Unit = {},
+    onDownloadAllAudio: (List<Song>) -> Unit = {},
+    onDeleteAllDownloads: () -> Unit = {},
     bottomContentPadding: PaddingValues,
 ) {
     val colors = LocalAppColors.current
@@ -231,6 +238,22 @@ fun CategoryScreen(
                             modifier = Modifier.testTag("sort_chip_${option.name}"),
                         )
                     }
+                }
+            }
+
+            val downloadableAudio = songs.filter { it.isAudioFile }
+            if (downloadableAudio.isNotEmpty() || category.name.contains("بدون إنترنت")) {
+                item(key = "category_offline_control_card") {
+                    OfflineAudioControlCard(
+                        audioSongs = downloadableAudio,
+                        downloadedAudioIds = downloadedAudioIds,
+                        offlineStorageBytes = offlineStorageBytes,
+                        isDownloadingAll = isDownloadingAll,
+                        downloadAllCompleted = downloadAllCompleted,
+                        downloadAllTotal = downloadAllTotal,
+                        onDownloadAll = onDownloadAllAudio,
+                        onDeleteAllDownloads = onDeleteAllDownloads,
+                    )
                 }
             }
 
