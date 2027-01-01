@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,20 +13,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,12 +52,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AppAnnouncement
+import com.example.data.model.AppLanguage
 import com.example.data.model.Category
 import com.example.data.model.KidProfile
 import com.example.data.model.QuizProgress
 import com.example.data.model.Song
+import com.example.data.model.SongSortOption
 import com.example.data.model.UserPlaylist
 import com.example.data.model.formatDuration
+import com.example.data.model.parseIsoTimestampMillis
 import com.example.ui.CatalogUiState
 import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.AnnouncementBanner
@@ -61,6 +70,7 @@ import com.example.ui.components.KidAvatarImage
 import com.example.ui.components.KidProfileDialog
 import com.example.ui.components.OfflineAndErrorBanner
 import com.example.ui.components.SongListCard
+import com.example.ui.components.SuggestNasheedDialog
 import com.example.ui.components.parseHexColor
 import com.example.ui.theme.LocalAppColors
 import com.example.ui.theme.LocalAppStrings
@@ -84,16 +94,20 @@ fun HomeScreen(
     isDailyLimitReached: Boolean,
     dailyLimitMinutes: Int,
     isBedtimeActive: Boolean,
+    downloadedAudioIds: Set<String> = emptySet(),
+    audioDownloadProgress: Map<String, Float> = emptyMap(),
     onRetry: () -> Unit,
     onCategoryClick: (Category) -> Unit,
     onPlaySong: (Song, List<Song>) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onAddSongToPlaylist: (String, String) -> Unit,
     onCreatePlaylistWithSong: (String, String) -> Unit,
+    onToggleDownloadAudio: (Song) -> Unit = {},
     onUnlockDailyLimit: () -> Unit,
     onUnlockBedtime: () -> Unit,
     onSaveKidProfile: (String, String) -> Unit,
     onOpenQuiz: () -> Unit,
+    onSubmitSuggestion: (String, String) -> Unit = { _, _ -> },
     onDismissAnnouncement: (String) -> Unit,
     bottomContentPadding: PaddingValues,
 ) {
@@ -101,6 +115,8 @@ fun HomeScreen(
     val strings = LocalAppStrings.current
     var playlistTargetSong by remember { mutableStateOf<Song?>(null) }
     var showKidProfileDialog by remember { mutableStateOf(false) }
+    var showSuggestDialog by remember { mutableStateOf(false) }
+    var homeSortOption by remember { mutableStateOf(SongSortOption.NEWEST) }
 
     val badgePalette = remember(colors) {
         listOf(colors.turquoise, colors.purple, colors.pink, colors.yellow)
@@ -130,7 +146,16 @@ fun HomeScreen(
     }
 
     val newestSongs = remember(visibleSongs) {
-        visibleSongs.sortedByDescending { it.isNewWithinDays(7) }.take(5)
+        visibleSongs.sortedByDescending { parseIsoTimestampMillis(it.createdAt) ?: 0L }.take(5)
+    }
+
+    val browseSortedSongs = remember(visibleSongs, homeSortOption, playCounts) {
+        when (homeSortOption) {
+            SongSortOption.DEFAULT -> visibleSongs.sortedBy { it.sortOrder }
+            SongSortOption.NEWEST -> visibleSongs.sortedByDescending { parseIsoTimestampMillis(it.createdAt) ?: 0L }
+            SongSortOption.MOST_PLAYED -> visibleSongs.sortedByDescending { it.playCount + (playCounts[it.id] ?: 0) }
+            SongSortOption.ALPHABETICAL -> visibleSongs.sortedBy { it.title }
+        }
     }
 
     BoxWithConstraints(
@@ -161,34 +186,44 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                    ) {
                         Text(
                             text = strings.appTitle,
                             style = MaterialTheme.typography.headlineMedium,
                             color = if (colors.isDark) colors.yellow else NavyDeep,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = strings.appSubtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.turquoise,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = colors.cardBackground,
                             modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .widthIn(max = 152.dp)
                                 .clip(RoundedCornerShape(50))
                                 .clickable { showKidProfileDialog = true }
                                 .testTag("kid_profile_chip"),
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                                modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -200,11 +235,13 @@ fun HomeScreen(
                                         fontWeight = FontWeight.Bold,
                                         color = colors.textPrimary,
                                         maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         text = "${formatLocalizedDigits(quizProgress.totalPoints.toString(), strings.language)} ★",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.yellow,
+                                        maxLines = 1,
                                     )
                                 }
                             }
@@ -434,7 +471,7 @@ fun HomeScreen(
                                     Surface(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(92.dp)
+                                            .heightIn(min = 92.dp)
                                             .clip(RoundedCornerShape(22.dp))
                                             .clickable { onCategoryClick(category) }
                                             .testTag("category_card_${category.id}"),
@@ -444,7 +481,8 @@ fun HomeScreen(
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .fillMaxSize()
+                                                .fillMaxWidth()
+                                                .heightIn(min = 92.dp)
                                                 .padding(12.dp),
                                             contentAlignment = Alignment.Center,
                                         ) {
@@ -503,7 +541,11 @@ fun HomeScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                            ) {
                                 Text(
                                     text = strings.quizCardTitle,
                                     style = MaterialTheme.typography.titleMedium,
@@ -525,9 +567,60 @@ fun HomeScreen(
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = NavyDeep,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            // Suggest a Nasheed Action Card
+            item {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable { showSuggestDialog = true }
+                        .testTag("home_suggest_nasheed_btn"),
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.cardBackground,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(colors.yellow.copy(alpha = 0.22f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lightbulb,
+                                contentDescription = null,
+                                tint = colors.yellow,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = strings.suggestNasheedTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary,
+                            )
+                            Text(
+                                text = strings.suggestNasheedSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                            )
                         }
                     }
                 }
@@ -549,9 +642,16 @@ fun HomeScreen(
                         categoryName = categoryById[song.categoryId]?.name,
                         isFavorite = song.id in favoriteIds,
                         savedPositionSeconds = playbackPositions[song.id] ?: 0f,
+                        isDownloaded = song.id in downloadedAudioIds,
+                        downloadProgress = audioDownloadProgress[song.id],
                         onPlay = { onPlaySong(song, recentSongs) },
                         onToggleFavorite = { onToggleFavorite(song.id) },
                         onAddToPlaylist = { playlistTargetSong = song },
+                        onToggleDownload = if (song.isAudioFile) {
+                            { onToggleDownloadAudio(song) }
+                        } else {
+                            null
+                        },
                     )
                 }
             }
@@ -573,9 +673,16 @@ fun HomeScreen(
                         categoryName = categoryById[song.categoryId]?.name,
                         isFavorite = song.id in favoriteIds,
                         savedPositionSeconds = playbackPositions[song.id] ?: 0f,
+                        isDownloaded = song.id in downloadedAudioIds,
+                        downloadProgress = audioDownloadProgress[song.id],
                         onPlay = { onPlaySong(song, mostPlayedSongs) },
                         onToggleFavorite = { onToggleFavorite(song.id) },
                         onAddToPlaylist = { playlistTargetSong = song },
+                        onToggleDownload = if (song.isAudioFile) {
+                            { onToggleDownloadAudio(song) }
+                        } else {
+                            null
+                        },
                     )
                 }
             }
@@ -597,9 +704,84 @@ fun HomeScreen(
                         categoryName = categoryById[song.categoryId]?.name,
                         isFavorite = song.id in favoriteIds,
                         savedPositionSeconds = playbackPositions[song.id] ?: 0f,
+                        isDownloaded = song.id in downloadedAudioIds,
+                        downloadProgress = audioDownloadProgress[song.id],
                         onPlay = { onPlaySong(song, newestSongs) },
                         onToggleFavorite = { onToggleFavorite(song.id) },
                         onAddToPlaylist = { playlistTargetSong = song },
+                        onToggleDownload = if (song.isAudioFile) {
+                            { onToggleDownloadAudio(song) }
+                        } else {
+                            null
+                        },
+                    )
+                }
+            }
+
+            // كل الأناشيد مع الترتيب (الأحدث / الأكثر تشغيلاً / الاسم)
+            if (browseSortedSongs.isNotEmpty()) {
+                item {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(top = 4.dp),
+                    ) {
+                        Text(
+                            text = if (strings.language == AppLanguage.AR) "جميع الأناشيد" else "All Nasheeds",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.textPrimary,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(
+                                SongSortOption.NEWEST,
+                                SongSortOption.MOST_PLAYED,
+                                SongSortOption.ALPHABETICAL,
+                                SongSortOption.DEFAULT,
+                            ).forEach { option ->
+                                val selected = homeSortOption == option
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { homeSortOption = option },
+                                    label = {
+                                        Text(
+                                            text = if (strings.language == AppLanguage.AR) option.labelAr else option.labelEn,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colors.yellow,
+                                        selectedLabelColor = NavyDeep,
+                                        containerColor = colors.cardBackground,
+                                        labelColor = colors.textSecondary,
+                                    ),
+                                    border = null,
+                                    modifier = Modifier.testTag("home_sort_${option.name}"),
+                                )
+                            }
+                        }
+                    }
+                }
+                itemsIndexed(browseSortedSongs, key = { _, item -> "all_${item.id}" }) { index, song ->
+                    SongListCard(
+                        song = song,
+                        badgeColor = badgePalette[(index + 3) % badgePalette.size],
+                        categoryName = categoryById[song.categoryId]?.name,
+                        isFavorite = song.id in favoriteIds,
+                        savedPositionSeconds = playbackPositions[song.id] ?: 0f,
+                        isDownloaded = song.id in downloadedAudioIds,
+                        downloadProgress = audioDownloadProgress[song.id],
+                        onPlay = { onPlaySong(song, browseSortedSongs) },
+                        onToggleFavorite = { onToggleFavorite(song.id) },
+                        onAddToPlaylist = { playlistTargetSong = song },
+                        onToggleDownload = if (song.isAudioFile) {
+                            { onToggleDownloadAudio(song) }
+                        } else {
+                            null
+                        },
                     )
                 }
             }
@@ -624,6 +806,13 @@ fun HomeScreen(
                 onSaveKidProfile(name, avatarId)
                 showKidProfileDialog = false
             },
+        )
+    }
+
+    if (showSuggestDialog) {
+        SuggestNasheedDialog(
+            onDismiss = { showSuggestDialog = false },
+            onSubmit = onSubmitSuggestion,
         )
     }
 }

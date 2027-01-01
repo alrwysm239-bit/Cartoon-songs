@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -8,12 +9,15 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,10 +33,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
@@ -60,6 +66,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,6 +78,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -78,6 +86,7 @@ import com.example.data.model.AppAnnouncement
 import com.example.data.model.AppLanguage
 import com.example.data.model.Category
 import com.example.data.model.Song
+import com.example.data.model.SongMediaType
 import com.example.data.network.YouTubeHelper
 import com.example.ui.AdminUiState
 import com.example.ui.CatalogUiState
@@ -86,11 +95,15 @@ import com.example.ui.theme.LocalAppColors
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.NavyDeep
 import com.example.ui.theme.formatLocalizedDigits
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AdminScreen(
     catalog: CatalogUiState,
@@ -114,6 +127,8 @@ fun AdminScreen(
     onImportBackupJson: (String) -> Unit,
     onShowMessage: (String) -> Unit,
     bottomContentPadding: PaddingValues,
+    onUploadAudio: (String, ByteArray, String) -> Unit = { _, _, _ -> },
+    onDeleteSuggestion: (String) -> Unit = {},
 ) {
     val colors = LocalAppColors.current
     val strings = LocalAppStrings.current
@@ -195,6 +210,12 @@ fun AdminScreen(
                 text = if (strings.language == AppLanguage.AR) "لوحة التحكم" else "Admin Dashboard",
                 style = MaterialTheme.typography.headlineMedium,
                 color = if (colors.isDark) colors.yellow else NavyDeep,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp),
             )
             if (isAuthorized) {
                 IconButton(
@@ -222,6 +243,7 @@ fun AdminScreen(
                     adminState = adminState,
                     isSupabaseConfigured = isSupabaseConfigured,
                     onSignIn = onSignIn,
+                    bottomContentPadding = bottomContentPadding,
                 )
             }
             return
@@ -400,16 +422,16 @@ fun AdminScreen(
 
             // Batch Import & JSON Backup Actions
             item {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedButton(
                         onClick = { showBatchImportDialog = true },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
-                            .weight(1.2f)
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("admin_batch_import_btn"),
                     ) {
                         Icon(Icons.Rounded.PlaylistAdd, contentDescription = null, tint = colors.turquoise, modifier = Modifier.size(18.dp))
@@ -426,8 +448,7 @@ fun AdminScreen(
                         onClick = { exportBackupLauncher.launch("anasheed-backup.json") },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("admin_export_json_btn"),
                     ) {
                         Icon(Icons.Rounded.Upload, contentDescription = null, tint = colors.yellow, modifier = Modifier.size(18.dp))
@@ -436,6 +457,7 @@ fun AdminScreen(
                             text = if (strings.language == AppLanguage.AR) "تصدير JSON" else "Export",
                             color = colors.yellow,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }
@@ -443,8 +465,7 @@ fun AdminScreen(
                         onClick = { importBackupLauncher.launch(arrayOf("application/json", "text/*")) },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("admin_import_json_btn"),
                     ) {
                         Icon(Icons.Rounded.Download, contentDescription = null, tint = colors.purple, modifier = Modifier.size(18.dp))
@@ -453,6 +474,7 @@ fun AdminScreen(
                             text = if (strings.language == AppLanguage.AR) "استيراد JSON" else "Import",
                             color = colors.purple,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }
@@ -467,18 +489,19 @@ fun AdminScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val reportsAndIdeasCount = catalog.reports.size + catalog.suggestions.size
                     val tabs = if (strings.language == AppLanguage.AR) {
                         listOf(
                             "الأناشيد",
                             "الأقسام",
-                            "البلاغات (${formatLocalizedDigits(catalog.reports.size.toString(), strings.language)})",
+                            "البلاغات والاقتراحات (${formatLocalizedDigits(reportsAndIdeasCount.toString(), strings.language)})",
                             "الإعلانات (${formatLocalizedDigits(catalog.announcements.size.toString(), strings.language)})",
                         )
                     } else {
                         listOf(
                             "Songs",
                             "Categories",
-                            "Reports (${catalog.reports.size})",
+                            "Reports & Ideas ($reportsAndIdeasCount)",
                             "Notices (${catalog.announcements.size})",
                         )
                     }
@@ -535,13 +558,33 @@ fun AdminScreen(
                                 Spacer(modifier = Modifier.width(10.dp))
 
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = song.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = song.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (song.isAudioFile) {
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = colors.purple.copy(alpha = 0.25f),
+                                            ) {
+                                                Text(
+                                                    text = strings.audioBadge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.purple,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                    }
                                     val playText = formatLocalizedDigits(song.playCount.toString(), strings.language)
                                     val orderText = formatLocalizedDigits(song.sortOrder.toString(), strings.language)
                                     Text(
@@ -672,23 +715,24 @@ fun AdminScreen(
                 }
 
                 2 -> {
+                    item {
+                        Text(
+                            text = if (strings.language == AppLanguage.AR) "البلاغات الواردة" else "Reported Issues",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.pink,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                     if (catalog.reports.isEmpty()) {
                         item {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 36.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (strings.language == AppLanguage.AR) "لا توجد بلاغات حالياً" else "No reports right now",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = colors.textSecondary,
-                                )
-                            }
+                            Text(
+                                text = if (strings.language == AppLanguage.AR) "لا توجد بلاغات حالياً" else "No reports right now",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary,
+                            )
                         }
                     } else {
-                        items(catalog.reports, key = { it.id }) { report ->
+                        items(catalog.reports, key = { "rep_${it.id}" }) { report ->
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
                                 color = colors.cardBackground,
@@ -720,6 +764,66 @@ fun AdminScreen(
                                         Icon(
                                             imageVector = Icons.Rounded.Delete,
                                             contentDescription = "Delete Report",
+                                            tint = colors.pink,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (strings.language == AppLanguage.AR) "اقتراحات المستخدمين" else "User Suggestions",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.turquoise,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    if (catalog.suggestions.isEmpty()) {
+                        item {
+                            Text(
+                                text = if (strings.language == AppLanguage.AR) "لا توجد اقتراحات حالياً" else "No suggestions yet",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    } else {
+                        items(catalog.suggestions, key = { "sug_${it.id}" }) { suggestion ->
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = colors.cardBackground,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = suggestion.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.textPrimary,
+                                        )
+                                        if (!suggestion.notes.isNullOrBlank()) {
+                                            Text(
+                                                text = suggestion.notes,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.turquoise,
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = { onDeleteSuggestion(suggestion.id) }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "Delete Suggestion",
                                             tint = colors.pink,
                                         )
                                     }
@@ -850,6 +954,8 @@ fun AdminScreen(
             categories = catalog.categories,
             adminState = adminState,
             onFetchYouTubeMeta = onFetchYouTubeMeta,
+            onUploadAudio = onUploadAudio,
+            onShowMessage = onShowMessage,
             onDismiss = { editingSong = null },
             onSave = { updated ->
                 onSaveSong(updated, isNewSong) {
@@ -956,7 +1062,11 @@ private fun BatchImportDialog(
                         selected = mode == 0,
                         onClick = { mode = 0 },
                         label = {
-                            Text(if (strings.language == AppLanguage.AR) "رابط قائمة تشغيل" else "Playlist URL")
+                            Text(
+                                text = if (strings.language == AppLanguage.AR) "رابط قائمة تشغيل" else "Playlist URL",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = colors.turquoise,
@@ -965,13 +1075,19 @@ private fun BatchImportDialog(
                             labelColor = colors.textSecondary,
                         ),
                         border = null,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
                     )
                     FilterChip(
                         selected = mode == 1,
                         onClick = { mode = 1 },
                         label = {
-                            Text(if (strings.language == AppLanguage.AR) "عدة روابط" else "Multiple Links")
+                            Text(
+                                text = if (strings.language == AppLanguage.AR) "عدة روابط" else "Multiple Links",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = colors.turquoise,
@@ -980,7 +1096,9 @@ private fun BatchImportDialog(
                             labelColor = colors.textSecondary,
                         ),
                         border = null,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp),
                     )
                 }
 
@@ -1242,6 +1360,7 @@ private fun AdminLoginContent(
     adminState: AdminUiState,
     isSupabaseConfigured: Boolean,
     onSignIn: (String, String) -> Unit,
+    bottomContentPadding: PaddingValues,
 ) {
     val colors = LocalAppColors.current
     val strings = LocalAppStrings.current
@@ -1251,8 +1370,13 @@ private fun AdminLoginContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(20.dp)
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(rememberScrollState())
+            .padding(
+                start = 20.dp,
+                end = 20.dp,
+                top = 12.dp,
+                bottom = bottomContentPadding.calculateBottomPadding() + 20.dp,
+            ),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Surface(
@@ -1369,26 +1493,77 @@ private fun SongEditorDialog(
     categories: List<Category>,
     adminState: AdminUiState,
     onFetchYouTubeMeta: (String) -> Unit,
+    onUploadAudio: (String, ByteArray, String) -> Unit,
+    onShowMessage: (String) -> Unit,
     onDismiss: () -> Unit,
     onSave: (Song) -> Unit,
 ) {
     val colors = LocalAppColors.current
     val strings = LocalAppStrings.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var mediaType by remember { mutableStateOf(initialSong.mediaType) }
     var title by remember { mutableStateOf(initialSong.title) }
     var youtubeInput by remember {
         mutableStateOf(
             if (initialSong.youtubeId.isNotBlank()) initialSong.youtubeUrl else ""
         )
     }
+    var audioUrl by remember { mutableStateOf(initialSong.audioUrl.orEmpty()) }
+    var audioStoragePath by remember { mutableStateOf(initialSong.audioStoragePath.orEmpty()) }
     var thumbnailUrl by remember { mutableStateOf(initialSong.thumbnailUrl.orEmpty()) }
     var categoryId by remember { mutableStateOf(initialSong.categoryId ?: categories.firstOrNull()?.id) }
     var keywordsText by remember { mutableStateOf(initialSong.keywords.orEmpty()) }
+    var lyricsText by remember { mutableStateOf(initialSong.lyrics.orEmpty()) }
     var sourcePermission by remember { mutableStateOf(initialSong.sourcePermission.orEmpty()) }
     var sortOrder by remember { mutableStateOf(initialSong.sortOrder.toString()) }
     var noMusic by remember { mutableStateOf(initialSong.noMusic) }
     var published by remember { mutableStateOf(initialSong.published) }
     var featured by remember { mutableStateOf(initialSong.featured) }
     var localError by remember { mutableStateOf<String?>(null) }
+
+    val defaultYouTubePermission = "قناة النشر الرسمية على يوتيوب - تضمين رسمي بدون موسيقى"
+
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val fileRead = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val cr = context.contentResolver
+                        var displayName = "nasheed_${System.currentTimeMillis()}.mp3"
+                        cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0) {
+                                    displayName = cursor.getString(idx) ?: displayName
+                                }
+                            }
+                        }
+                        val mimeType = cr.getType(uri) ?: "audio/mpeg"
+                        val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
+                            ?: error("تعذر قراءة الملف الصوتي")
+                        Triple(displayName, bytes, mimeType)
+                    }
+                }
+                fileRead.onSuccess { (fileName, bytes, mimeType) ->
+                    if (bytes.size > 48 * 1024 * 1024) {
+                        localError = "حجم الملف الصوتي كبير جداً (الحد الأقصى 48 ميجابايت)"
+                    } else {
+                        if (title.isBlank()) {
+                            title = fileName.substringBeforeLast('.').ifBlank { fileName }
+                        }
+                        localError = null
+                        onUploadAudio(fileName, bytes, mimeType)
+                    }
+                }.onFailure { err ->
+                    onShowMessage(err.message ?: "تعذر قراءة الملف المختار")
+                }
+            }
+        }
+    }
 
     LaunchedEffect(adminState.fetchedYouTubeMeta) {
         val meta = adminState.fetchedYouTubeMeta ?: return@LaunchedEffect
@@ -1397,6 +1572,13 @@ private fun SongEditorDialog(
         if (meta.authorName.isNotBlank() && sourcePermission.isBlank()) {
             sourcePermission = "قناة: ${meta.authorName} - تضمين رسمي"
         }
+    }
+
+    LaunchedEffect(adminState.uploadedAudio) {
+        val uploaded = adminState.uploadedAudio ?: return@LaunchedEffect
+        audioUrl = uploaded.publicUrl
+        audioStoragePath = uploaded.storagePath
+        localError = null
     }
 
     AlertDialog(
@@ -1415,27 +1597,150 @@ private fun SongEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                OutlinedTextField(
-                    value = youtubeInput,
-                    onValueChange = {
-                        youtubeInput = it
-                        localError = null
-                    },
-                    label = { Text("رابط يوتيوب أو معرّف الفيديو (youtube_id)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                Text(
+                    text = if (strings.language == AppLanguage.AR) "نوع المحتوى:" else "Media Type:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary,
                 )
-                Button(
-                    onClick = { onFetchYouTubeMeta(youtubeInput) },
-                    enabled = youtubeInput.isNotBlank() && !adminState.isFetchingYouTubeMeta,
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.turquoise, contentColor = NavyDeep),
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (adminState.isFetchingYouTubeMeta) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), color = NavyDeep)
-                    } else {
-                        Text("جلب العنوان والصورة من يوتيوب", fontWeight = FontWeight.Bold)
+                    FilterChip(
+                        selected = mediaType == SongMediaType.YOUTUBE,
+                        onClick = {
+                            mediaType = SongMediaType.YOUTUBE
+                            localError = null
+                        },
+                        label = {
+                            Text(
+                                text = if (strings.language == AppLanguage.AR) "يوتيوب" else "YouTube",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colors.turquoise,
+                            selectedLabelColor = NavyDeep,
+                            containerColor = colors.cardElevated,
+                            labelColor = colors.textSecondary,
+                        ),
+                        border = null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("editor_type_youtube"),
+                    )
+                    FilterChip(
+                        selected = mediaType == SongMediaType.AUDIO,
+                        onClick = {
+                            mediaType = SongMediaType.AUDIO
+                            if (isNew && sourcePermission == defaultYouTubePermission) {
+                                sourcePermission = ""
+                            }
+                            localError = null
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = if (strings.language == AppLanguage.AR) "ملف صوتي" else "Audio File",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colors.purple,
+                            selectedLabelColor = Color.White,
+                            containerColor = colors.cardElevated,
+                            labelColor = colors.textSecondary,
+                        ),
+                        border = null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("editor_type_audio"),
+                    )
+                }
+
+                if (mediaType == SongMediaType.YOUTUBE) {
+                    OutlinedTextField(
+                        value = youtubeInput,
+                        onValueChange = {
+                            youtubeInput = it
+                            localError = null
+                        },
+                        label = { Text("رابط يوتيوب أو معرّف الفيديو (youtube_id)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = { onFetchYouTubeMeta(youtubeInput) },
+                        enabled = youtubeInput.isNotBlank() && !adminState.isFetchingYouTubeMeta,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.turquoise, contentColor = NavyDeep),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (adminState.isFetchingYouTubeMeta) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = NavyDeep)
+                        } else {
+                            Text("جلب العنوان والصورة من يوتيوب", fontWeight = FontWeight.Bold)
+                        }
                     }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.purple.copy(alpha = 0.16f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "هذا النوع يعمل في الخلفية عبر Media3 ويمكن تنزيله للاستماع بدون إنترنت. حقل المصدر والإذن إلزامي.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textPrimary,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                    Button(
+                        onClick = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                        enabled = !adminState.isUploadingAudio,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.purple, contentColor = Color.White),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_pick_audio_btn"),
+                    ) {
+                        if (adminState.isUploadingAudio) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = Color.White)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("جاري الرفع إلى Supabase Storage...", fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(Icons.Rounded.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("اختيار ورفع ملف صوتي (MP3/M4A)", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    OutlinedTextField(
+                        value = audioUrl,
+                        onValueChange = {
+                            audioUrl = it
+                            localError = null
+                        },
+                        label = { Text("رابط الملف الصوتي (audio_url) *") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = thumbnailUrl,
+                        onValueChange = { thumbnailUrl = it },
+                        label = { Text("رابط صورة الغلاف (اختياري)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
 
                 if (thumbnailUrl.isNotBlank()) {
@@ -1452,8 +1757,11 @@ private fun SongEditorDialog(
 
                 OutlinedTextField(
                     value = title,
-                    onValueChange = { title = it },
-                    label = { Text("عنوان النشيد") },
+                    onValueChange = {
+                        title = it
+                        localError = null
+                    },
+                    label = { Text("عنوان النشيد *") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1497,11 +1805,36 @@ private fun SongEditorDialog(
                 )
 
                 OutlinedTextField(
+                    value = lyricsText,
+                    onValueChange = { lyricsText = it },
+                    label = { Text("كلمات النشيد (lyrics - اختياري)") },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("editor_lyrics_input"),
+                )
+
+                OutlinedTextField(
                     value = sourcePermission,
-                    onValueChange = { sourcePermission = it },
-                    label = { Text("المصدر والإذن (source_permission)") },
+                    onValueChange = {
+                        sourcePermission = it
+                        localError = null
+                    },
+                    label = {
+                        Text(
+                            if (mediaType == SongMediaType.AUDIO) {
+                                "المصدر والإذن (source_permission) * إلزامي"
+                            } else {
+                                "المصدر والإذن (source_permission)"
+                            },
+                        )
+                    },
+                    isError = mediaType == SongMediaType.AUDIO && sourcePermission.isBlank(),
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("editor_source_permission_input"),
                 )
 
                 // Mandatory no_music confirmation before publishing
@@ -1584,10 +1917,23 @@ private fun SongEditorDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val vid = YouTubeHelper.extractVideoId(youtubeInput)
-                    if (vid == null) {
-                        localError = "يرجى إدخال رابط يوتيوب أو معرّف صحيح"
-                        return@Button
+                    val vid = if (mediaType == SongMediaType.YOUTUBE) {
+                        val extracted = YouTubeHelper.extractVideoId(youtubeInput)
+                        if (extracted == null) {
+                            localError = "يرجى إدخال رابط يوتيوب أو معرّف صحيح"
+                            return@Button
+                        }
+                        extracted
+                    } else {
+                        if (audioUrl.isBlank()) {
+                            localError = "يرجى رفع ملف صوتي أو إدخال رابط الصوت"
+                            return@Button
+                        }
+                        if (sourcePermission.isBlank()) {
+                            localError = "حقل المصدر والإذن (source_permission) إلزامي للملفات الصوتية"
+                            return@Button
+                        }
+                        ""
                     }
                     if (title.isBlank()) {
                         localError = "يرجى إدخال عنوان النشيد"
@@ -1602,9 +1948,17 @@ private fun SongEditorDialog(
                         initialSong.copy(
                             categoryId = categoryId,
                             title = title.trim(),
+                            mediaType = mediaType,
                             youtubeId = vid,
-                            thumbnailUrl = thumbnailUrl.ifBlank { YouTubeHelper.defaultThumbnailUrl(vid) },
+                            audioUrl = if (mediaType == SongMediaType.AUDIO) audioUrl.trim() else null,
+                            audioStoragePath = if (mediaType == SongMediaType.AUDIO) audioStoragePath.trim().ifBlank { null } else null,
+                            thumbnailUrl = if (mediaType == SongMediaType.YOUTUBE) {
+                                thumbnailUrl.ifBlank { YouTubeHelper.defaultThumbnailUrl(vid) }
+                            } else {
+                                thumbnailUrl.trim().ifBlank { null }
+                            },
                             keywords = keywordsText.trim().ifBlank { null },
+                            lyrics = lyricsText.trim().ifBlank { null },
                             sourcePermission = sourcePermission.trim().ifBlank { null },
                             sortOrder = sortOrder.toIntOrNull() ?: 0,
                             noMusic = noMusic,
@@ -1613,6 +1967,7 @@ private fun SongEditorDialog(
                         )
                     )
                 },
+                enabled = !adminState.isSaving && !adminState.isUploadingAudio,
                 colors = ButtonDefaults.buttonColors(containerColor = colors.yellow, contentColor = NavyDeep),
             ) {
                 Text(strings.save, fontWeight = FontWeight.Bold)
@@ -1647,7 +2002,12 @@ private fun CategoryEditorDialog(
             Text(if (isNew) "إضافة قسم جديد" else "تعديل القسم", color = colors.yellow)
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -1664,7 +2024,12 @@ private fun CategoryEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text("لون البطاقة:", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     colorOptions.forEach { hex ->
                         val c = parseHexColor(hex, colors.turquoise)
                         val selected = colorHex.equals(hex, ignoreCase = true)

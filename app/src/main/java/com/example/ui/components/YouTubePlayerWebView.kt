@@ -40,6 +40,7 @@ fun YouTubePlayerWebView(
     targetPlayingState: Boolean,
     seekCommandId: Long,
     pendingSeekSeconds: Float,
+    volumeFraction: Float = 1f,
     onStateChanged: (playing: Boolean, currentSeconds: Float, durationSeconds: Float) -> Unit,
     onEnded: () -> Unit,
     onError: (Int) -> Unit,
@@ -121,6 +122,17 @@ fun YouTubePlayerWebView(
         if (seekCommandId > 0L) {
             webViewRef?.evaluateJavascript(
                 "if(window.appSeekTo) window.appSeekTo($pendingSeekSeconds);",
+                null,
+            )
+        }
+    }
+
+    // Handle Volume fade-out commands (e.g., sleep timer fade-out)
+    LaunchedEffect(volumeFraction, isPlayerReady) {
+        if (isPlayerReady) {
+            val volPct = (volumeFraction.coerceIn(0f, 1f) * 100f).toInt()
+            webViewRef?.evaluateJavascript(
+                "if(window.appSetVolume) window.appSetVolume($volPct);",
                 null,
             )
         }
@@ -322,6 +334,11 @@ private fun buildYouTubeIframeHtml(
               if (!player || typeof player.seekTo !== 'function') return;
               player.seekTo(seconds, true);
               emitProgress();
+            };
+
+            window.appSetVolume = function(volPercent) {
+              if (!player || typeof player.setVolume !== 'function') return;
+              player.setVolume(Math.max(0, Math.min(100, Number(volPercent) || 0)));
             };
 
             window.appLoadVideo = function(vid, autoPlay, startSec) {

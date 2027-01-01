@@ -1,12 +1,24 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.ComponentName
+import android.net.Uri
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import com.example.BuildConfig
+import com.example.data.local.AudioDownloadManager
 import com.example.data.local.LocalStorageRepository
 import com.example.data.model.AdminSession
 import com.example.data.model.AppAnnouncement
+import com.example.data.model.AppColorTheme
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppSettings
 import com.example.data.model.Category
@@ -18,6 +30,7 @@ import com.example.data.model.RepeatMode
 import com.example.data.model.ReportItem
 import com.example.data.model.Song
 import com.example.data.model.StarterCatalog
+import com.example.data.model.SuggestionItem
 import com.example.data.model.UserPlaylist
 import com.example.data.network.AppUpdateInfo
 import com.example.data.network.AppUpdater
@@ -26,6 +39,8 @@ import com.example.data.network.SupabaseRepository
 import com.example.data.network.UpdateCheckResult
 import com.example.data.network.YouTubeHelper
 import com.example.data.network.YouTubeOEmbedInfo
+import com.example.media.AnasheedAudioService
+import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -57,6 +72,8 @@ data class PlayerUiState(
     val isShuffle: Boolean = false,
     val isFullscreen: Boolean = false,
     val sleepTimerRemainingSeconds: Int? = null,
+    val playbackSpeed: Float = 1.0f,
+    val volumeFraction: Float = 1.0f,
     val playerError: String? = null,
     val seekCommandId: Long = 0L,
     val pendingSeekSeconds: Float = 0f,
@@ -81,6 +98,7 @@ data class CatalogUiState(
     val publishedSongs: List<Song> = emptyList(),
     val allAdminSongs: List<Song> = emptyList(),
     val reports: List<ReportItem> = emptyList(),
+    val suggestions: List<SuggestionItem> = emptyList(),
     val announcements: List<AppAnnouncement> = emptyList(),
 ) {
     val songOfDay: Song?
@@ -93,9 +111,11 @@ data class AdminUiState(
     val isSaving: Boolean = false,
     val isFetchingYouTubeMeta: Boolean = false,
     val isImportingBatch: Boolean = false,
+    val isUploadingAudio: Boolean = false,
     val authError: String? = null,
     val statusMessage: String? = null,
     val fetchedYouTubeMeta: YouTubeOEmbedInfo? = null,
+    val uploadedAudio: SupabaseRepository.UploadedAudioResult? = null,
 )
 
 enum class UpdateDownloadStage {
@@ -122,6 +142,7 @@ data class AppUpdateUiState(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val localRepo = LocalStorageRepository(application)
+    private val audioDownloadManager = AudioDownloadManager(application)
     private val supabaseRepo = SupabaseRepository()
     private val networkMonitor = NetworkMonitor(application)
 
@@ -204,13 +225,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    val downloadedAudioIds: StateFlow<Set<String>> = audioDownloadManager.downloadedSongIds
+    val audioDownloadProgress: StateFlow<Map<String, Float>> = audioDownloadManager.downloadProgress
+
     val isSupabaseConfigured: Boolean
         get() = supabaseRepo.isConfigured
 
     private var sleepTimerJob: Job? = null
     private var watchTrackerJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private var audioProgressJob: Job? = null
     private var lastSavedPositionSeconds: Float = 0f
+
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var audioController: MediaController? = null
+    private val pendingControllerActions = mutableListOf<(MediaController) -> Unit>()
 
     init {
         viewModelScope.launch {
@@ -221,6 +250,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshCatalog()
         startWatchTimeTracker()
         checkForUpdates(manual = false)
+    }
+
+    override fun onCleared() {
+        audioProgressJob?.cancel()
+        sleepTimerJob?.cancel()
+        watchTrackerJob?.cancel()
+        updateDownloadJob?.cancel()
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
+        audioController = null
+        super.onCleared()
     }
 
     fun clearSnackbar() {
@@ -339,6 +379,122 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Media3 Controller Management (Audio Nasheeds Only) ---
+
+    private fun withAudioController(onReady: (MediaController) -> Unit) {
+        val existing = audioController
+        if (existing != null) {
+            onReady(existing)
+            return
+        }
+        pendingControllerActions.add(onReady)
+        if (controllerFuture != null) return
+
+        val ctx = getApplication<Application>()
+        val token = SessionToken(ctx, ComponentName(ctx, AnasheedAudioService::class.java))
+        val future = MediaController.Builder(ctx, token).buildAsync()
+        controllerFuture = future
+        future.addListener(
+            {
+                runCatching { future.get() }.onSuccess { controller ->
+                    audioController = controller
+                    attachAudioPlayerListener(controller)
+                    val queued = pendingControllerActions.toList()
+                    pendingControllerActions.clear()
+                    queued.forEach { action -> action(controller) }
+                }.onFailure { err ->
+                    pendingControllerActions.clear()
+                    controllerFuture = null
+                    _playerState.update {
+                        it.copy(
+                            isPlaying = false,
+                            playerError = err.message ?: "تعذر تشغيل خدمة الصوت",
+                        )
+                    }
+                }
+            },
+            ContextCompat.getMainExecutor(ctx),
+        )
+    }
+
+    private fun attachAudioPlayerListener(controller: MediaController) {
+        controller.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (_playerState.value.currentSong?.isAudioFile != true) return
+                _playerState.update { it.copy(isPlaying = isPlaying) }
+                if (!isPlaying) {
+                    val curSong = _playerState.value.currentSong
+                    val curSec = controller.currentPosition.toFloat() / 1000f
+                    if (curSong != null && curSec > 2f) {
+                        viewModelScope.launch { localRepo.savePlaybackPosition(curSong.id, curSec) }
+                    }
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (_playerState.value.currentSong?.isAudioFile != true) return
+                if (playbackState == Player.STATE_ENDED) {
+                    playNext(fromAutoEnd = true)
+                } else if (playbackState == Player.STATE_READY) {
+                    val durSec = (controller.duration.takeIf { it > 0L } ?: 0L).toFloat() / 1000f
+                    if (durSec > 1f) {
+                        _playerState.update { it.copy(durationSeconds = durSec, playerError = null) }
+                    }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (_playerState.value.currentSong?.isAudioFile != true) return
+                _playerState.update {
+                    it.copy(
+                        isPlaying = false,
+                        playerError = "تعذر تشغيل الملف الصوتي (${error.errorCodeName})",
+                    )
+                }
+            }
+        })
+    }
+
+    private fun startAudioProgressPolling() {
+        audioProgressJob?.cancel()
+        audioProgressJob = viewModelScope.launch {
+            while (true) {
+                delay(400L)
+                val curSong = _playerState.value.currentSong
+                val controller = audioController
+                if (curSong == null || !curSong.isAudioFile || controller == null) break
+
+                val posSec = (controller.currentPosition.coerceAtLeast(0L)).toFloat() / 1000f
+                val durSec = (controller.duration.takeIf { it > 0L } ?: (curSong.localDurationSeconds * 1000L)).toFloat() / 1000f
+                val playing = controller.isPlaying
+
+                _playerState.update {
+                    it.copy(
+                        isPlaying = playing,
+                        currentSeconds = posSec,
+                        durationSeconds = durSec.coerceAtLeast(1f),
+                    )
+                }
+
+                if (kotlin.math.abs(posSec - lastSavedPositionSeconds) >= 5f) {
+                    lastSavedPositionSeconds = posSec
+                    localRepo.savePlaybackPosition(curSong.id, posSec)
+                }
+            }
+        }
+    }
+
+    private fun stopAudioServicePlayback() {
+        audioProgressJob?.cancel()
+        audioController?.let { controller ->
+            if (controller.isPlaying || controller.mediaItemCount > 0) {
+                controller.pause()
+                controller.clearMediaItems()
+            }
+            controller.volume = 1.0f
+        }
+    }
+
     // --- Playback Controls ---
 
     fun playSong(
@@ -347,11 +503,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         resumeFromSaved: Boolean = true,
     ) {
         if (isDailyLimitReached.value) {
-            showMessage("انتهى وقت المشاهدة اليومي، يمكنك التمديد من قفل الوالدين")
+            showMessage("انتهى وقت المشاهدة اليومي، يمكنك تمديد الوقت من الإعدادات")
             return
         }
         if (isBedtimeActive.value) {
-            showMessage("حان وقت النوم، يمكن للوالدين فتح التشغيل من قفل الوالدين")
+            showMessage("حان وقت النوم، يمكنك تعديل وقت النوم من الإعدادات")
             return
         }
         val effectiveQueue = if (queue.any { it.id == song.id }) queue else listOf(song) + queue
@@ -362,18 +518,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             0f
         }
         lastSavedPositionSeconds = savedPosition
-        _playerState.update {
-            it.copy(
-                currentSong = song,
-                queue = effectiveQueue,
-                currentIndex = idx,
-                isPlaying = true,
-                currentSeconds = savedPosition,
-                initialSeekSeconds = savedPosition,
-                durationSeconds = song.localDurationSeconds.toFloat().coerceAtLeast(1f),
-                playerError = null,
-            )
+
+        if (song.isAudioFile) {
+            val playableUri = audioDownloadManager.getPlayableUri(song.id, song.audioUrl)
+            if (playableUri == null) {
+                _playerState.update {
+                    it.copy(
+                        currentSong = song,
+                        queue = effectiveQueue,
+                        currentIndex = idx,
+                        isPlaying = false,
+                        playerError = "رابط الملف الصوتي غير صالح",
+                    )
+                }
+                return
+            }
+
+            _playerState.update {
+                it.copy(
+                    currentSong = song,
+                    queue = effectiveQueue,
+                    currentIndex = idx,
+                    isPlaying = true,
+                    isFullscreen = false,
+                    currentSeconds = savedPosition,
+                    initialSeekSeconds = savedPosition,
+                    durationSeconds = song.localDurationSeconds.toFloat().coerceAtLeast(1f),
+                    volumeFraction = 1.0f,
+                    playerError = null,
+                )
+            }
+
+            val catName = _catalogState.value.categories.firstOrNull { it.id == song.categoryId }?.name
+            val metadataBuilder = MediaMetadata.Builder()
+                .setTitle(song.title)
+                .setArtist(catName ?: "بدون موسيقى")
+            if (song.effectiveThumbnailUrl.isNotBlank()) {
+                runCatching { Uri.parse(song.effectiveThumbnailUrl) }.getOrNull()?.let { artUri ->
+                    metadataBuilder.setArtworkUri(artUri)
+                }
+            }
+            val mediaItem = MediaItem.Builder()
+                .setMediaId(song.id)
+                .setUri(playableUri)
+                .setMediaMetadata(metadataBuilder.build())
+                .build()
+
+            withAudioController { controller ->
+                controller.volume = _playerState.value.volumeFraction
+                controller.playbackParameters = PlaybackParameters(_playerState.value.playbackSpeed)
+                controller.setMediaItem(mediaItem, (savedPosition * 1000L).toLong())
+                controller.prepare()
+                controller.play()
+                startAudioProgressPolling()
+            }
+        } else {
+            // YouTube nasheeds NEVER use background Media3 service
+            stopAudioServicePlayback()
+            _playerState.update {
+                it.copy(
+                    currentSong = song,
+                    queue = effectiveQueue,
+                    currentIndex = idx,
+                    isPlaying = true,
+                    currentSeconds = savedPosition,
+                    initialSeekSeconds = savedPosition,
+                    durationSeconds = song.localDurationSeconds.toFloat().coerceAtLeast(1f),
+                    volumeFraction = 1.0f,
+                    playerError = null,
+                )
+            }
         }
+
         viewModelScope.launch {
             localRepo.recordPlayed(song.id)
             supabaseRepo.incrementSongPlay(song.id)
@@ -381,6 +597,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun togglePlayPause() {
+        val curSong = _playerState.value.currentSong ?: return
         if (!_playerState.value.isPlaying) {
             if (isDailyLimitReached.value) {
                 showMessage("انتهى وقت المشاهدة اليومي")
@@ -391,6 +608,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
         }
+
+        if (curSong.isAudioFile) {
+            val controller = audioController
+            if (controller == null || controller.currentMediaItem?.mediaId != curSong.id) {
+                playSong(curSong, _playerState.value.queue, resumeFromSaved = true)
+            } else if (controller.isPlaying) {
+                controller.pause()
+                _playerState.update { it.copy(isPlaying = false) }
+            } else {
+                controller.volume = _playerState.value.volumeFraction
+                controller.playbackParameters = PlaybackParameters(_playerState.value.playbackSpeed)
+                controller.play()
+                _playerState.update { it.copy(isPlaying = true) }
+                startAudioProgressPolling()
+            }
+            return
+        }
+
         val nextTarget = !_playerState.value.isPlaying
         _playerState.update {
             it.copy(
@@ -408,6 +643,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 localRepo.savePlaybackPosition(curSong.id, curSec)
             }
         }
+        if (curSong?.isAudioFile == true) {
+            audioController?.pause()
+            _playerState.update { it.copy(isPlaying = false) }
+            return
+        }
         if (_playerState.value.isPlaying) {
             _playerState.update {
                 it.copy(
@@ -416,6 +656,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     playPauseCommandId = it.playPauseCommandId + 1,
                 )
             }
+        }
+    }
+
+    fun pauseYouTubeOnLifecycleStop() {
+        val curSong = _playerState.value.currentSong ?: return
+        // Strictly stop YouTube in background; keep Audio nasheed playing via Media3 service
+        if (!curSong.isAudioFile) {
+            pausePlayback()
         }
     }
 
@@ -432,11 +680,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (fromAutoEnd && state.repeatMode == RepeatMode.ONE && state.currentSong != null) {
             seekTo(0f)
-            _playerState.update {
-                it.copy(
-                    targetPlayingState = true,
-                    playPauseCommandId = it.playPauseCommandId + 1,
-                )
+            if (state.currentSong.isAudioFile) {
+                audioController?.play()
+                _playerState.update { it.copy(isPlaying = true) }
+            } else {
+                _playerState.update {
+                    it.copy(
+                        targetPlayingState = true,
+                        playPauseCommandId = it.playPauseCommandId + 1,
+                    )
+                }
             }
             return
         }
@@ -478,15 +731,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun seekTo(seconds: Float) {
         val safe = seconds.coerceAtLeast(0f)
-        _playerState.update {
-            it.copy(
-                currentSeconds = safe,
-                pendingSeekSeconds = safe,
-                seekCommandId = it.seekCommandId + 1,
-            )
+        if (_playerState.value.currentSong?.isAudioFile == true) {
+            audioController?.seekTo((safe * 1000L).toLong())
+            _playerState.update { it.copy(currentSeconds = safe) }
+        } else {
+            _playerState.update {
+                it.copy(
+                    currentSeconds = safe,
+                    pendingSeekSeconds = safe,
+                    seekCommandId = it.seekCommandId + 1,
+                )
+            }
         }
         _playerState.value.currentSong?.let { cur ->
             viewModelScope.launch { localRepo.savePlaybackPosition(cur.id, safe) }
+        }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.75f, 1.5f)
+        _playerState.update { it.copy(playbackSpeed = clamped) }
+        if (_playerState.value.currentSong?.isAudioFile == true) {
+            audioController?.playbackParameters = PlaybackParameters(clamped)
         }
     }
 
@@ -510,6 +776,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onYouTubeStateChanged(playing: Boolean, currentSeconds: Float, durationSeconds: Float) {
+        if (_playerState.value.currentSong?.isAudioFile == true) return
         val safeCur = currentSeconds.coerceAtLeast(0f)
         _playerState.update { state ->
             state.copy(
@@ -529,10 +796,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onYouTubeEnded() {
+        if (_playerState.value.currentSong?.isAudioFile == true) return
         playNext(fromAutoEnd = true)
     }
 
     fun onYouTubeError(errorCode: Int) {
+        if (_playerState.value.currentSong?.isAudioFile == true) return
         val msg = when (errorCode) {
             2 -> "معرّف الفيديو غير صالح"
             5 -> "خطأ في مشغل HTML5"
@@ -544,26 +813,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _playerState.update { it.copy(isPlaying = false, playerError = msg) }
     }
 
-    // --- Sleep Timer & Bedtime ---
+    // --- Offline Audio Downloads (Audio Nasheeds Only) ---
+
+    fun downloadAudioSong(song: Song) {
+        if (!song.isAudioFile || song.audioUrl.isNullOrBlank()) return
+        viewModelScope.launch {
+            val res = audioDownloadManager.downloadAudio(song.id, song.audioUrl)
+            if (res.isSuccess) {
+                showMessage("تم حفظ النشيد الصوتي للاستماع بدون إنترنت")
+            } else {
+                showMessage(res.exceptionOrNull()?.message ?: "تعذر تنزيل الملف الصوتي")
+            }
+        }
+    }
+
+    fun deleteDownloadedAudio(songId: String) {
+        viewModelScope.launch {
+            audioDownloadManager.deleteDownload(songId)
+            showMessage("تم حذف الملف الصوتي المحفوظ")
+        }
+    }
+
+    // --- Sleep Timer with Gradual Volume Fade-Out & Bedtime ---
+
+    private fun applyVolumeFraction(fraction: Float) {
+        val clamped = fraction.coerceIn(0.02f, 1.0f)
+        _playerState.update { it.copy(volumeFraction = clamped) }
+        audioController?.volume = clamped
+    }
 
     fun setSleepTimerMinutes(minutes: Int?) {
         sleepTimerJob?.cancel()
         if (minutes == null || minutes <= 0) {
+            applyVolumeFraction(1.0f)
             _playerState.update { it.copy(sleepTimerRemainingSeconds = null) }
             showMessage("تم إلغاء مؤقت النوم")
             return
         }
         val totalSeconds = minutes * 60
+        applyVolumeFraction(1.0f)
         _playerState.update { it.copy(sleepTimerRemainingSeconds = totalSeconds) }
-        showMessage("تم ضبط مؤقت النوم على $minutes دقيقة")
+        showMessage("تم ضبط مؤقت النوم على $minutes دقيقة (مع خفض الصوت تدريجياً)")
         sleepTimerJob = viewModelScope.launch {
             var remaining = totalSeconds
             while (remaining > 0) {
                 delay(1000L)
                 remaining -= 1
                 _playerState.update { it.copy(sleepTimerRemainingSeconds = remaining) }
+                if (remaining in 1..10) {
+                    applyVolumeFraction((remaining.toFloat() / 10f).coerceIn(0.05f, 1f))
+                }
             }
             pausePlayback()
+            applyVolumeFraction(1.0f)
             _playerState.update { it.copy(sleepTimerRemainingSeconds = null) }
             showMessage("انتهى مؤقت النوم وتم إيقاف التشغيل")
         }
@@ -730,7 +1032,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Reports ---
+    // --- Reports & Suggestions ---
 
     fun submitSongReport(song: Song, reason: String, details: String) {
         val combinedReason = if (details.isBlank()) {
@@ -761,10 +1063,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun submitSuggestion(title: String, notes: String) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return
+        viewModelScope.launch {
+            if (!supabaseRepo.isConfigured) {
+                val localItem = SuggestionItem(
+                    id = "sug-${UUID.randomUUID().toString().take(6)}",
+                    title = cleanTitle,
+                    notes = notes.trim(),
+                    createdAt = "الآن",
+                )
+                _catalogState.update { it.copy(suggestions = listOf(localItem) + it.suggestions) }
+                showMessage("شكراً لاقتراحك! تم حفظه")
+                return@launch
+            }
+            val res = supabaseRepo.submitSuggestion(cleanTitle, notes)
+            if (res.isSuccess) {
+                showMessage("شكراً لك! تم إرسال اقتراحك بنجاح")
+            } else {
+                showMessage(res.exceptionOrNull()?.message ?: "تعذر إرسال الاقتراح")
+            }
+        }
+    }
+
     // --- Settings ---
 
     fun setThemeDark(isDark: Boolean) {
         viewModelScope.launch { localRepo.setThemeDark(isDark) }
+    }
+
+    fun setColorTheme(colorTheme: AppColorTheme) {
+        viewModelScope.launch { localRepo.setColorTheme(colorTheme) }
     }
 
     fun setLanguage(language: AppLanguage) {
@@ -847,6 +1177,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val songsRes = supabaseRepo.fetchAllSongsAdmin(accessToken)
             val catsRes = supabaseRepo.fetchCategories()
             val reportsRes = supabaseRepo.fetchReportsAdmin(accessToken)
+            val suggestionsRes = supabaseRepo.fetchSuggestionsAdmin(accessToken)
             val annsRes = supabaseRepo.fetchAnnouncementsAdmin(accessToken)
             _catalogState.update { state ->
                 val allSongs = songsRes.getOrElse { state.allAdminSongs }
@@ -856,11 +1187,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val matchedTitle = allSongs.firstOrNull { it.id == rep.songId }?.title ?: rep.songTitle
                     rep.copy(songTitle = matchedTitle)
                 }
+                val suggestions = suggestionsRes.getOrElse { state.suggestions }
                 state.copy(
                     categories = cats,
                     allAdminSongs = allSongs,
                     publishedSongs = allSongs.filter { it.published },
                     reports = reports,
+                    suggestions = suggestions,
                     announcements = anns,
                 )
             }
@@ -891,7 +1224,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearFetchedYouTubeMeta() {
-        _adminState.update { it.copy(fetchedYouTubeMeta = null) }
+        _adminState.update { it.copy(fetchedYouTubeMeta = null, uploadedAudio = null) }
+    }
+
+    fun uploadAudioForAdmin(fileName: String, bytes: ByteArray, mimeType: String) {
+        viewModelScope.launch {
+            val session = _adminState.value.session ?: return@launch
+            _adminState.update { it.copy(isUploadingAudio = true, statusMessage = null) }
+            val res = supabaseRepo.uploadAudioFileAdmin(session.accessToken, fileName, bytes, mimeType)
+            if (res.isSuccess) {
+                val uploaded = res.getOrThrow()
+                _adminState.update {
+                    it.copy(
+                        isUploadingAudio = false,
+                        uploadedAudio = uploaded,
+                        statusMessage = "تم رفع الملف الصوتي بنجاح",
+                    )
+                }
+            } else {
+                _adminState.update {
+                    it.copy(
+                        isUploadingAudio = false,
+                        statusMessage = res.exceptionOrNull()?.message ?: "تعذر رفع الملف الصوتي",
+                    )
+                }
+            }
+        }
     }
 
     fun importPlaylistAsDrafts(playlistUrlOrId: String, categoryId: String?, onDone: () -> Unit) {
@@ -998,12 +1356,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteSongAdmin(songId: String) {
         viewModelScope.launch {
             val session = _adminState.value.session ?: return@launch
-            val result = supabaseRepo.deleteSongAdmin(session.accessToken, songId)
+            val storagePath = _catalogState.value.allAdminSongs
+                .firstOrNull { it.id == songId }
+                ?.audioStoragePath
+            val result = supabaseRepo.deleteSongAdmin(session.accessToken, songId, storagePath)
             if (result.isSuccess) {
+                audioDownloadManager.deleteDownload(songId)
                 loadAdminDashboardData(session.accessToken)
                 showMessage("تم حذف النشيد")
             } else {
                 showMessage(result.exceptionOrNull()?.message ?: "تعذر الحذف")
+            }
+        }
+    }
+
+    fun deleteSuggestionAdmin(suggestionId: String) {
+        viewModelScope.launch {
+            val session = _adminState.value.session ?: return@launch
+            val res = supabaseRepo.deleteSuggestionAdmin(session.accessToken, suggestionId)
+            if (res.isSuccess) {
+                loadAdminDashboardData(session.accessToken)
+                showMessage("تم حذف الاقتراح")
+            } else {
+                showMessage(res.exceptionOrNull()?.message ?: "تعذر حذف الاقتراح")
             }
         }
     }
@@ -1120,10 +1495,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val existingSongs = supabaseRepo.fetchAllSongsAdmin(session.accessToken).getOrElse { _catalogState.value.allAdminSongs }
-            val existingYoutubeIds = existingSongs.map { it.youtubeId }.toSet()
+            val existingKeys = existingSongs.map { "${it.mediaType.rawValue}:${it.youtubeId.ifBlank { it.audioUrl.orEmpty() }}" }.toSet()
             var importedSongs = 0
             for (song in parsed.songs) {
-                if (song.youtubeId in existingYoutubeIds) continue
+                val key = "${song.mediaType.rawValue}:${song.youtubeId.ifBlank { song.audioUrl.orEmpty() }}"
+                if (key in existingKeys) continue
                 val mappedCat = song.categoryId?.let { catMap[it] ?: it }
                 val safeSong = song.copy(
                     categoryId = mappedCat,

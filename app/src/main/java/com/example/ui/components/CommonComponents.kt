@@ -3,32 +3,41 @@ package com.example.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -40,6 +49,7 @@ import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,7 +63,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,14 +72,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInspectionMode
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -86,19 +91,6 @@ import com.example.ui.theme.LocalAppColors
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.NavyDeep
 import com.example.ui.theme.formatLocalizedDigits
-import kotlin.random.Random
-
-fun normalizeDigitsToAscii(input: String): String {
-    val sb = StringBuilder(input.length)
-    for (ch in input) {
-        when (ch) {
-            in '\u0660'..'\u0669' -> sb.append('0' + (ch - '\u0660'))
-            in '\u06F0'..'\u06F9' -> sb.append('0' + (ch - '\u06F0'))
-            in '0'..'9' -> sb.append(ch)
-        }
-    }
-    return sb.toString()
-}
 
 fun parseHexColor(hex: String, fallback: Color): Color {
     return runCatching {
@@ -144,7 +136,7 @@ fun AnasheedBottomBar(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
             .padding(horizontal = 16.dp, vertical = 10.dp),
         shape = RoundedCornerShape(26.dp),
         color = colors.navPillBackground,
@@ -182,7 +174,7 @@ fun AnasheedBottomBar(
                             }
                         )
                         .clickable { onNavigate(tab) }
-                        .padding(vertical = 6.dp)
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
                         .testTag(tab.tag),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
@@ -200,6 +192,7 @@ fun AnasheedBottomBar(
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         color = tint,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -216,41 +209,47 @@ fun AnasheedNavigationRail(
 ) {
     val colors = LocalAppColors.current
     NavigationRail(
-        modifier = modifier
-            .fillMaxHeight()
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+        modifier = modifier.fillMaxHeight(),
         containerColor = colors.navPillBackground,
+        windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start),
     ) {
-        Spacer(modifier = Modifier.height(16.dp))
-        BottomNavTab.entries.forEach { tab ->
-            val selected = currentRoute == tab.route
-            val label = tab.localizedLabel()
-            NavigationRailItem(
-                selected = selected,
-                onClick = { onNavigate(tab) },
-                icon = {
-                    Icon(
-                        imageVector = tab.icon,
-                        contentDescription = label,
-                    )
-                },
-                label = {
-                    Text(
-                        text = label,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                colors = NavigationRailItemDefaults.colors(
-                    selectedIconColor = NavyDeep,
-                    selectedTextColor = if (colors.isDark) colors.yellow else NavyDeep,
-                    indicatorColor = colors.yellow,
-                    unselectedIconColor = colors.textSecondary,
-                    unselectedTextColor = colors.textSecondary,
-                ),
-                modifier = Modifier.testTag("rail_${tab.tag}"),
-            )
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            BottomNavTab.entries.forEach { tab ->
+                val selected = currentRoute == tab.route
+                val label = tab.localizedLabel()
+                NavigationRailItem(
+                    selected = selected,
+                    onClick = { onNavigate(tab) },
+                    icon = {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = label,
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = label,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    colors = NavigationRailItemDefaults.colors(
+                        selectedIconColor = NavyDeep,
+                        selectedTextColor = if (colors.isDark) colors.yellow else NavyDeep,
+                        indicatorColor = colors.yellow,
+                        unselectedIconColor = colors.textSecondary,
+                        unselectedTextColor = colors.textSecondary,
+                    ),
+                    modifier = Modifier.testTag("rail_${tab.tag}"),
+                )
+            }
         }
     }
 }
@@ -297,7 +296,12 @@ fun KidProfileDialog(
             Text(strings.kidProfileTitle, color = colors.yellow)
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { if (it.length <= 28) name = it },
@@ -313,8 +317,10 @@ fun KidProfileDialog(
                     color = colors.textSecondary,
                 )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     KidAvatar.entries.forEach { avatar ->
                         val selected = selectedAvatarId == avatar.id
@@ -374,9 +380,12 @@ fun SongListCard(
     categoryName: String?,
     isFavorite: Boolean,
     savedPositionSeconds: Float = 0f,
+    isDownloaded: Boolean = false,
+    downloadProgress: Float? = null,
     onPlay: () -> Unit,
     onToggleFavorite: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
+    onToggleDownload: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAppColors.current
@@ -414,7 +423,7 @@ fun SongListCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
+                        imageVector = if (song.isAudioFile) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
                         contentDescription = song.title,
                         tint = NavyDeep,
                         modifier = Modifier.size(18.dp),
@@ -451,6 +460,20 @@ fun SongListCard(
                             )
                         }
                     }
+                    if (song.isAudioFile) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = colors.purple.copy(alpha = 0.25f),
+                        ) {
+                            Text(
+                                text = strings.audioBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.purple,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Row(
@@ -480,6 +503,34 @@ fun SongListCard(
                         color = colors.yellow,
                         fontWeight = FontWeight.Bold,
                     )
+                }
+            }
+
+            if (song.isAudioFile && onToggleDownload != null) {
+                if (downloadProgress != null) {
+                    Box(
+                        modifier = Modifier.size(48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            progress = { downloadProgress },
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.5.dp,
+                            color = colors.turquoise,
+                        )
+                    }
+                } else {
+                    IconButton(
+                        onClick = onToggleDownload,
+                        modifier = Modifier.testTag("download_audio_${song.id}"),
+                    ) {
+                        Icon(
+                            imageVector = if (isDownloaded) Icons.Rounded.CloudDone else Icons.Rounded.CloudDownload,
+                            contentDescription = if (isDownloaded) strings.downloadedOffline else strings.downloadOffline,
+                            tint = if (isDownloaded) colors.turquoise else colors.textSecondary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
                 }
             }
 
@@ -546,11 +597,11 @@ fun MiniPlayerBar(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(colors.pink),
+                    .background(if (song.isAudioFile) colors.purple else colors.pink),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
+                    imageVector = if (song.isAudioFile) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
                     contentDescription = strings.playerTitle,
                     tint = Color.White,
                     modifier = Modifier.size(22.dp),
@@ -566,11 +617,17 @@ fun MiniPlayerBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val subtitleSuffix = if (song.isAudioFile) {
+                    "${strings.audioBadge} • ${strings.backgroundPlaybackBadge}"
+                } else {
+                    "${strings.noMusic} • ${formatLocalizedDigits(song.durationFormatted, strings.language)}"
+                }
                 Text(
-                    text = "${strings.noMusic} • ${formatLocalizedDigits(song.durationFormatted, strings.language)}",
+                    text = subtitleSuffix,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.turquoise,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             IconButton(
@@ -722,175 +779,6 @@ fun OfflineAndErrorBanner(
 }
 
 @Composable
-fun ParentalGateDialog(
-    title: String = "قفل الوالدين",
-    subtitle: String = "هذا القسم مخصص للوالدين فقط لحماية الأطفال",
-    onDismiss: () -> Unit,
-    onUnlocked: () -> Unit,
-) {
-    val colors = LocalAppColors.current
-    val strings = LocalAppStrings.current
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
-
-    var a by remember { mutableIntStateOf(Random.nextInt(3, 10)) }
-    var b by remember { mutableIntStateOf(Random.nextInt(3, 10)) }
-    var answerInput by remember { mutableStateOf("") }
-    var errorText by remember { mutableStateOf<String?>(null) }
-    var isSubmitting by remember { mutableStateOf(false) }
-
-    fun verify() {
-        if (isSubmitting) return
-        val parsed = normalizeDigitsToAscii(answerInput).toIntOrNull()
-        if (parsed != null && parsed == (a * b)) {
-            isSubmitting = true
-            errorText = null
-            focusManager.clearFocus(force = true)
-            keyboardController?.hide()
-            onUnlocked()
-        } else {
-            errorText = if (strings.language == AppLanguage.AR) {
-                "الإجابة غير صحيحة، حاول مرة أخرى"
-            } else {
-                "Incorrect answer, please try again"
-            }
-            a = Random.nextInt(3, 10)
-            b = Random.nextInt(3, 10)
-            answerInput = ""
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = {
-            if (!isSubmitting) {
-                focusManager.clearFocus(force = true)
-                keyboardController?.hide()
-                onDismiss()
-            }
-        },
-        containerColor = colors.cardBackground,
-        titleContentColor = colors.textPrimary,
-        textContentColor = colors.textPrimary,
-        icon = {
-            Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(CircleShape)
-                    .background(colors.yellow),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = null,
-                    tint = NavyDeep,
-                    modifier = Modifier.size(28.dp),
-                )
-            }
-        },
-        title = {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineSmall,
-                color = colors.yellow,
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textSecondary,
-                )
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = colors.cardElevated,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    val prompt = if (strings.language == AppLanguage.AR) {
-                        "للمتابعة، ما حاصل ضرب:  ${toArabicDigits(a.toString())} × ${toArabicDigits(b.toString())} ؟"
-                    } else {
-                        "To continue, what is $a × $b ?"
-                    }
-                    Text(
-                        text = prompt,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.textPrimary,
-                        modifier = Modifier.padding(14.dp),
-                    )
-                }
-                OutlinedTextField(
-                    value = answerInput,
-                    onValueChange = { raw ->
-                        val filtered = raw.filter { ch ->
-                            ch in '0'..'9' || ch in '\u0660'..'\u0669' || ch in '\u06F0'..'\u06F9'
-                        }
-                        if (filtered.length <= 4) {
-                            answerInput = filtered
-                            errorText = null
-                        }
-                    },
-                    singleLine = true,
-                    label = {
-                        Text(
-                            if (strings.language == AppLanguage.AR) {
-                                "اكتب الناتج (أرقام عربية أو إنجليزية)"
-                            } else {
-                                "Enter answer"
-                            },
-                        )
-                    },
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Number,
-                        imeAction = ImeAction.Done,
-                    ),
-                    keyboardActions = KeyboardActions(onDone = { verify() }),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("parental_gate_input"),
-                )
-                if (errorText != null) {
-                    Text(
-                        text = errorText!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.pink,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { verify() },
-                enabled = !isSubmitting,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.yellow,
-                    contentColor = NavyDeep,
-                ),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.testTag("parental_gate_submit"),
-            ) {
-                Text(
-                    text = if (strings.language == AppLanguage.AR) "تحقق ودخول" else "Verify",
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = {
-                    if (!isSubmitting) {
-                        focusManager.clearFocus(force = true)
-                        keyboardController?.hide()
-                        onDismiss()
-                    }
-                },
-            ) {
-                Text(strings.cancel, color = colors.textSecondary)
-            }
-        },
-    )
-}
-
-@Composable
 fun DailyLimitReachedBanner(
     limitMinutes: Int,
     onUnlockExtraTime: () -> Unit,
@@ -941,7 +829,7 @@ fun DailyLimitReachedBanner(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.testTag("unlock_daily_limit_btn"),
             ) {
-                Text(strings.unlockParental, fontWeight = FontWeight.Bold)
+                Text(strings.extendTime, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -989,7 +877,7 @@ fun BedtimeReachedBanner(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.testTag("unlock_bedtime_btn"),
             ) {
-                Text(strings.unlockParental, fontWeight = FontWeight.Bold)
+                Text(strings.extendTime, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -1027,7 +915,12 @@ fun AddToPlaylistDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     text = song.title,
                     style = MaterialTheme.typography.bodyMedium,
@@ -1092,6 +985,84 @@ fun AddToPlaylistDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text(strings.close, color = colors.textSecondary)
+            }
+        },
+    )
+}
+
+@Composable
+fun SuggestNasheedDialog(
+    onDismiss: () -> Unit,
+    onSubmit: (title: String, notes: String) -> Unit,
+) {
+    val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
+    var title by remember { mutableStateOf("") }
+    var notes by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.cardBackground,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Rounded.Lightbulb, contentDescription = null, tint = colors.yellow)
+                Text(strings.suggestNasheedTitle, color = colors.yellow)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = strings.suggestNasheedSubtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { if (it.length <= 160) title = it },
+                    label = { Text(strings.suggestTitleLabel) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("suggest_title_input"),
+                )
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { if (it.length <= 400) notes = it },
+                    label = { Text(strings.suggestNotesLabel) },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("suggest_notes_input"),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (title.isNotBlank()) {
+                        onSubmit(title, notes)
+                        onDismiss()
+                    }
+                },
+                enabled = title.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.yellow, contentColor = NavyDeep),
+                modifier = Modifier.testTag("suggest_submit_btn"),
+            ) {
+                Text(strings.sendSuggestion, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(strings.cancel, color = colors.textSecondary)
             }
         },
     )

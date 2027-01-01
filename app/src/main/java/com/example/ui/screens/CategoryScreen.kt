@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,12 +41,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AppLanguage
 import com.example.data.model.Category
 import com.example.data.model.Song
 import com.example.data.model.SongSortOption
 import com.example.data.model.UserPlaylist
+import com.example.data.model.parseIsoTimestampMillis
 import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.SongListCard
 import com.example.ui.components.parseHexColor
@@ -63,12 +65,15 @@ fun CategoryScreen(
     playbackPositions: Map<String, Float>,
     favoriteIds: List<String>,
     playlists: List<UserPlaylist>,
+    downloadedAudioIds: Set<String> = emptySet(),
+    audioDownloadProgress: Map<String, Float> = emptyMap(),
     onBack: () -> Unit,
     onPlaySong: (Song, List<Song>) -> Unit,
     onPlayAll: (List<Song>) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onAddSongToPlaylist: (String, String) -> Unit,
     onCreatePlaylistWithSong: (String, String) -> Unit,
+    onToggleDownloadAudio: (Song) -> Unit = {},
     bottomContentPadding: PaddingValues,
 ) {
     val colors = LocalAppColors.current
@@ -81,7 +86,7 @@ fun CategoryScreen(
         when (sortOption) {
             SongSortOption.DEFAULT -> songs.sortedBy { it.sortOrder }
             SongSortOption.MOST_PLAYED -> songs.sortedByDescending { it.playCount + (playCounts[it.id] ?: 0) }
-            SongSortOption.NEWEST -> songs.reversed()
+            SongSortOption.NEWEST -> songs.sortedByDescending { parseIsoTimestampMillis(it.createdAt) ?: 0L }
             SongSortOption.ALPHABETICAL -> songs.sortedBy { it.title }
         }
     }
@@ -124,6 +129,9 @@ fun CategoryScreen(
                         text = category.name,
                         style = MaterialTheme.typography.headlineMedium,
                         color = if (colors.isDark) colors.yellow else NavyDeep,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
@@ -142,7 +150,11 @@ fun CategoryScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 10.dp),
+                        ) {
                             Text(
                                 text = category.name,
                                 style = MaterialTheme.typography.headlineSmall,
@@ -168,7 +180,7 @@ fun CategoryScreen(
                             ),
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("category_play_all_btn"),
                         ) {
                             Icon(
@@ -177,7 +189,12 @@ fun CategoryScreen(
                                 modifier = Modifier.size(20.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(strings.playAll, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = strings.playAll,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
@@ -254,9 +271,16 @@ fun CategoryScreen(
                         categoryName = category.name,
                         isFavorite = song.id in favoriteIds,
                         savedPositionSeconds = playbackPositions[song.id] ?: 0f,
+                        isDownloaded = song.id in downloadedAudioIds,
+                        downloadProgress = audioDownloadProgress[song.id],
                         onPlay = { onPlaySong(song, sortedSongs) },
                         onToggleFavorite = { onToggleFavorite(song.id) },
                         onAddToPlaylist = { playlistTargetSong = song },
+                        onToggleDownload = if (song.isAudioFile) {
+                            { onToggleDownloadAudio(song) }
+                        } else {
+                            null
+                        },
                     )
                 }
             }

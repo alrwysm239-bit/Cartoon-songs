@@ -5,18 +5,24 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
@@ -49,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AppLanguage
 import com.example.data.model.Category
@@ -61,6 +68,7 @@ import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.NavyDeep
 import com.example.ui.theme.formatLocalizedDigits
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FavoritesScreen(
     categories: List<Category>,
@@ -79,6 +87,9 @@ fun FavoritesScreen(
     onRemoveSongFromPlaylist: (String, String) -> Unit,
     onCreatePlaylistWithSong: (String, String) -> Unit,
     bottomContentPadding: PaddingValues,
+    downloadedAudioIds: Set<String> = emptySet(),
+    audioDownloadProgress: Map<String, Float> = emptyMap(),
+    onToggleDownloadAudio: (Song) -> Unit = {},
 ) {
     val colors = LocalAppColors.current
     val strings = LocalAppStrings.current
@@ -96,63 +107,74 @@ fun FavoritesScreen(
         favoriteIds.mapNotNull { songMap[it] }
     }
 
-    LazyColumn(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.navyBackground),
-        contentPadding = PaddingValues(
-            start = 18.dp,
-            end = 18.dp,
-            top = 12.dp,
-            bottom = bottomContentPadding.calculateBottomPadding() + 16.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        item {
-            Text(
-                text = strings.favoritesAndPlaylists,
-                style = MaterialTheme.typography.headlineMedium,
-                color = if (colors.isDark) colors.yellow else NavyDeep,
-            )
-        }
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 960.dp),
+            contentPadding = PaddingValues(
+                start = 18.dp,
+                end = 18.dp,
+                top = 12.dp,
+                bottom = bottomContentPadding.calculateBottomPadding() + 16.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                Text(
+                    text = strings.favoritesAndPlaylists,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = if (colors.isDark) colors.yellow else NavyDeep,
+                )
+            }
 
-        // Segmented Tabs
-        item {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = colors.cardBackground,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+            // Segmented Tabs
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = colors.cardBackground,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    val favLabel = "${strings.favoritesTab} (${formatLocalizedDigits(favoriteSongs.size.toString(), strings.language)})"
-                    val plLabel = "${strings.playlistsTab} (${formatLocalizedDigits(playlists.size.toString(), strings.language)})"
-                    listOf(favLabel, plLabel).forEachIndexed { idx, label ->
-                        val active = selectedTab == idx
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { selectedTab = idx }
-                                .testTag("fav_tab_$idx"),
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (active) colors.yellow else Color.Transparent,
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (active) NavyDeep else colors.textSecondary,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(vertical = 12.dp),
-                            )
+                    Row(
+                        modifier = Modifier.padding(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val favLabel = "${strings.favoritesTab} (${formatLocalizedDigits(favoriteSongs.size.toString(), strings.language)})"
+                        val plLabel = "${strings.playlistsTab} (${formatLocalizedDigits(playlists.size.toString(), strings.language)})"
+                        listOf(favLabel, plLabel).forEachIndexed { idx, label ->
+                            val active = selectedTab == idx
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { selectedTab = idx }
+                                    .testTag("fav_tab_$idx"),
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (active) colors.yellow else Color.Transparent,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (active) NavyDeep else colors.textSecondary,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
 
         if (selectedTab == 0) {
             if (favoriteSongs.isEmpty()) {
@@ -190,9 +212,12 @@ fun FavoritesScreen(
                         categoryName = categoryById[song.categoryId]?.name,
                         isFavorite = true,
                         savedPositionSeconds = playbackPositions[song.id] ?: 0f,
+                        isDownloaded = song.id in downloadedAudioIds,
+                        downloadProgress = audioDownloadProgress[song.id],
                         onPlay = { onPlaySong(song, favoriteSongs) },
                         onToggleFavorite = { onToggleFavorite(song.id) },
                         onAddToPlaylist = { playlistTargetSong = song },
+                        onToggleDownload = { onToggleDownloadAudio(song) },
                     )
                 }
             }
@@ -262,6 +287,7 @@ fun FavoritesScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
                                         .clickable {
                                             expandedPlaylistId = if (isExpanded) null else playlist.id
                                         },
@@ -286,6 +312,8 @@ fun FavoritesScreen(
                                             text = playlist.name,
                                             style = MaterialTheme.typography.titleMedium,
                                             color = colors.textPrimary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
                                             text = formatLocalizedDigits(plSongs.size.toString(), strings.language),
@@ -293,6 +321,15 @@ fun FavoritesScreen(
                                             color = colors.textSecondary,
                                         )
                                     }
+                                }
+
+                                FlowRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
                                     if (plIdx > 0) {
                                         IconButton(onClick = { onMovePlaylist(playlist.id, -1) }) {
                                             Icon(
@@ -366,6 +403,7 @@ fun FavoritesScreen(
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
+                                                        .heightIn(min = 48.dp)
                                                         .clip(RoundedCornerShape(14.dp))
                                                         .background(colors.cardElevated)
                                                         .clickable { onPlaySong(song, plSongs) }
@@ -377,6 +415,8 @@ fun FavoritesScreen(
                                                         text = song.title,
                                                         style = MaterialTheme.typography.bodyMedium,
                                                         color = colors.textPrimary,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
                                                         modifier = Modifier.weight(1f),
                                                     )
                                                     if (sIdx > 0) {
@@ -427,6 +467,7 @@ fun FavoritesScreen(
             }
         }
     }
+    }
 
     if (showNewPlaylistDialog) {
         AlertDialog(
@@ -434,13 +475,19 @@ fun FavoritesScreen(
             containerColor = colors.cardBackground,
             title = { Text(strings.createPlaylist, color = colors.yellow) },
             text = {
-                OutlinedTextField(
-                    value = newPlaylistName,
-                    onValueChange = { newPlaylistName = it },
-                    label = { Text(if (strings.language == AppLanguage.AR) "اسم القائمة" else "Playlist name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    OutlinedTextField(
+                        value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it },
+                        label = { Text(if (strings.language == AppLanguage.AR) "اسم القائمة" else "Playlist name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             },
             confirmButton = {
                 Button(
@@ -470,13 +517,19 @@ fun FavoritesScreen(
             containerColor = colors.cardBackground,
             title = { Text(strings.renamePlaylist, color = colors.yellow) },
             text = {
-                OutlinedTextField(
-                    value = renameInput,
-                    onValueChange = { renameInput = it },
-                    label = { Text(if (strings.language == AppLanguage.AR) "الاسم الجديد" else "New name") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    OutlinedTextField(
+                        value = renameInput,
+                        onValueChange = { renameInput = it },
+                        label = { Text(if (strings.language == AppLanguage.AR) "الاسم الجديد" else "New name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             },
             confirmButton = {
                 Button(

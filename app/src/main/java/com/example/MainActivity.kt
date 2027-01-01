@@ -1,7 +1,11 @@
 package com.example
 
+import android.Manifest
+import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -14,22 +18,33 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
@@ -39,6 +54,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.data.model.AppLanguage
+import com.example.data.model.Song
 import com.example.data.network.AppUpdater
 import com.example.ui.MainViewModel
 import com.example.ui.components.AnasheedBottomBar
@@ -46,7 +62,6 @@ import com.example.ui.components.AnasheedNavigationRail
 import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.BottomNavTab
 import com.example.ui.components.MiniPlayerBar
-import com.example.ui.components.ParentalGateDialog
 import com.example.ui.screens.AdminScreen
 import com.example.ui.screens.CategoryScreen
 import com.example.ui.screens.FavoritesScreen
@@ -102,6 +117,8 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val isDailyLimitReached by viewModel.isDailyLimitReached.collectAsStateWithLifecycle()
     val isBedtimeActive by viewModel.isBedtimeActive.collectAsStateWithLifecycle()
+    val downloadedAudioIds by viewModel.downloadedAudioIds.collectAsStateWithLifecycle()
+    val audioDownloadProgress by viewModel.audioDownloadProgress.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -114,6 +131,32 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
     }
 
     val context = LocalContext.current
+    var askedNotificationPerm by remember { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
+
+    fun ensureNotificationPermissionForAudio(song: Song) {
+        if (!song.isAudioFile || askedNotificationPerm) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                askedNotificationPerm = true
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    fun handleToggleDownloadAudio(song: Song) {
+        if (song.id in downloadedAudioIds) {
+            viewModel.deleteDownloadedAudio(song.id)
+        } else {
+            viewModel.downloadAudioSong(song)
+        }
+    }
 
     val unknownSourcesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -133,31 +176,27 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
         }
     }
 
-    var pendingParentalAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var parentalGateTitle by remember { mutableStateOf("قفل الوالدين") }
-    val unlockedActionChannel = remember {
-        kotlinx.coroutines.channels.Channel<() -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
-    }
-
-    LaunchedEffect(Unit) {
-        for (action in unlockedActionChannel) {
-            kotlinx.coroutines.delay(50)
-            action()
-        }
-    }
-
-    fun requestParentalUnlock(title: String = "قفل الوالدين", onUnlocked: () -> Unit) {
-        parentalGateTitle = title
-        pendingParentalAction = onUnlocked
-    }
-
     AnasheedTheme(
         darkTheme = settings.isDarkTheme,
+        colorTheme = settings.colorTheme,
         fontScale = settings.fontScaleLevel.scale,
         language = settings.language,
     ) {
+        val view = LocalView.current
+        if (!view.isInEditMode) {
+            SideEffect {
+                val activity = view.context as? Activity ?: return@SideEffect
+                if (!playerState.isFullscreen) {
+                    val controller = WindowCompat.getInsetsController(activity.window, view)
+                    controller.isAppearanceLightStatusBars = !settings.isDarkTheme
+                    controller.isAppearanceLightNavigationBars = !settings.isDarkTheme
+                }
+            }
+        }
+
         val colors = LocalAppColors.current
         val strings = LocalAppStrings.current
+        val layoutDirection = LocalLayoutDirection.current
         val navController = rememberNavController()
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route ?: AppRoutes.HOME
@@ -198,16 +237,9 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                 }
                 BottomNavTab.SETTINGS -> {
                     if (currentRoute != AppRoutes.SETTINGS) {
-                        val title = if (strings.language == AppLanguage.AR) {
-                            "قفل الوالدين قبل الإعدادات"
-                        } else {
-                            "Parental Gate: Settings"
-                        }
-                        requestParentalUnlock(title) {
-                            navController.navigate(AppRoutes.SETTINGS) {
-                                popUpTo(AppRoutes.HOME)
-                                launchSingleTop = true
-                            }
+                        navController.navigate(AppRoutes.SETTINGS) {
+                            popUpTo(AppRoutes.HOME)
+                            launchSingleTop = true
                         }
                     }
                 }
@@ -216,6 +248,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
 
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useNavigationRail = maxWidth >= 600.dp
+            val showRail = useNavigationRail && currentRoute != AppRoutes.ADMIN
 
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
@@ -232,6 +265,9 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                     onOpenPlayer = { navController.navigate(AppRoutes.PLAYER) },
                                     onTogglePlayPause = { viewModel.togglePlayPause() },
                                     onNext = { viewModel.playNext() },
+                                    modifier = Modifier.windowInsetsPadding(
+                                        WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+                                    ),
                                 )
                             }
                             AnasheedBottomBar(
@@ -239,23 +275,18 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 onNavigate = ::onNavigateTab,
                             )
                         }
-                    } else if (useNavigationRail && showMiniPlayer && playerState.currentSong != null) {
-                        Box(modifier = Modifier.navigationBarsPadding()) {
-                            MiniPlayerBar(
-                                song = playerState.currentSong!!,
-                                isPlaying = playerState.isPlaying,
-                                onOpenPlayer = { navController.navigate(AppRoutes.PLAYER) },
-                                onTogglePlayPause = { viewModel.togglePlayPause() },
-                                onNext = { viewModel.playNext() },
-                            )
-                        }
                     }
                 },
             ) { innerPadding ->
-                val bottomPadding = PaddingValues(bottom = innerPadding.calculateBottomPadding())
+                val railDockedMiniPlayer = showRail && showMiniPlayer && playerState.currentSong != null
+                val bottomPadding = if (railDockedMiniPlayer) {
+                    PaddingValues(bottom = 8.dp)
+                } else {
+                    PaddingValues(bottom = innerPadding.calculateBottomPadding())
+                }
 
                 Row(modifier = Modifier.fillMaxSize()) {
-                    if (useNavigationRail && currentRoute != AppRoutes.ADMIN) {
+                    if (showRail) {
                         AnasheedNavigationRail(
                             currentRoute = bottomBarActiveRoute,
                             onNavigate = ::onNavigateTab,
@@ -263,13 +294,23 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                         )
                     }
 
-                    NavHost(
-                        navController = navController,
-                        startDestination = AppRoutes.HOME,
+                    Column(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxHeight(),
+                            .fillMaxHeight()
+                            .padding(
+                                top = innerPadding.calculateTopPadding(),
+                                start = if (showRail) 0.dp else innerPadding.calculateStartPadding(layoutDirection),
+                                end = innerPadding.calculateEndPadding(layoutDirection),
+                            ),
                     ) {
+                        NavHost(
+                            navController = navController,
+                            startDestination = AppRoutes.HOME,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        ) {
                         composable(AppRoutes.HOME) {
                             HomeScreen(
                                 catalog = catalog,
@@ -287,11 +328,14 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 isDailyLimitReached = isDailyLimitReached,
                                 dailyLimitMinutes = settings.dailyLimitMinutes,
                                 isBedtimeActive = isBedtimeActive,
+                                downloadedAudioIds = downloadedAudioIds,
+                                audioDownloadProgress = audioDownloadProgress,
                                 onRetry = { viewModel.refreshCatalog() },
                                 onCategoryClick = { cat ->
                                     navController.navigate(AppRoutes.category(cat.id))
                                 },
                                 onPlaySong = { song, queue ->
+                                    ensureNotificationPermissionForAudio(song)
                                     viewModel.playSong(song, queue)
                                     navController.navigate(AppRoutes.PLAYER)
                                 },
@@ -302,25 +346,21 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 onCreatePlaylistWithSong = { name, songId ->
                                     viewModel.createPlaylist(name, songId)
                                 },
+                                onToggleDownloadAudio = ::handleToggleDownloadAudio,
                                 onUnlockDailyLimit = {
-                                    requestParentalUnlock(
-                                        if (strings.language == AppLanguage.AR) "تمديد وقت المشاهدة" else "Extend Watch Time",
-                                    ) {
-                                        viewModel.resetTodayWatchTime()
-                                    }
+                                    viewModel.resetTodayWatchTime()
                                 },
                                 onUnlockBedtime = {
-                                    requestParentalUnlock(
-                                        if (strings.language == AppLanguage.AR) "فتح وقت النوم" else "Unlock Bedtime",
-                                    ) {
-                                        viewModel.unlockBedtimeTemporarily()
-                                    }
+                                    viewModel.unlockBedtimeTemporarily()
                                 },
                                 onSaveKidProfile = { name, avatarId ->
                                     viewModel.saveKidProfile(name, avatarId)
                                 },
                                 onOpenQuiz = {
                                     navController.navigate(AppRoutes.QUIZ)
+                                },
+                                onSubmitSuggestion = { title, notes ->
+                                    viewModel.submitSuggestion(title, notes)
                                 },
                                 onDismissAnnouncement = { id ->
                                     viewModel.dismissActiveAnnouncement(id)
@@ -345,13 +385,17 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                     playbackPositions = playbackPositions,
                                     favoriteIds = favoriteIds,
                                     playlists = playlists,
+                                    downloadedAudioIds = downloadedAudioIds,
+                                    audioDownloadProgress = audioDownloadProgress,
                                     onBack = { navController.popBackStack() },
                                     onPlaySong = { song, queue ->
+                                        ensureNotificationPermissionForAudio(song)
                                         viewModel.playSong(song, queue)
                                         navController.navigate(AppRoutes.PLAYER)
                                     },
                                     onPlayAll = { queue ->
                                         if (queue.isNotEmpty()) {
+                                            ensureNotificationPermissionForAudio(queue.first())
                                             viewModel.playSong(queue.first(), queue)
                                             navController.navigate(AppRoutes.PLAYER)
                                         }
@@ -363,6 +407,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                     onCreatePlaylistWithSong = { name, songId ->
                                         viewModel.createPlaylist(name, songId)
                                     },
+                                    onToggleDownloadAudio = ::handleToggleDownloadAudio,
                                     bottomContentPadding = bottomPadding,
                                 )
                             }
@@ -378,6 +423,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                     viewModel.recordQuizAnswer(isCorrect)
                                 },
                                 onPlaySong = { song, queue ->
+                                    ensureNotificationPermissionForAudio(song)
                                     viewModel.playSong(song, queue)
                                     navController.navigate(AppRoutes.PLAYER)
                                 },
@@ -386,17 +432,20 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                         }
 
                         composable(AppRoutes.PLAYER) {
+                            val currentSong = playerState.currentSong
                             val catName = catalog.categories
-                                .firstOrNull { it.id == playerState.currentSong?.categoryId }
+                                .firstOrNull { it.id == currentSong?.categoryId }
                                 ?.name
                             PlayerScreen(
                                 playerState = playerState,
                                 categoryName = catName,
-                                isFavorite = playerState.currentSong?.id in favoriteIds,
+                                isFavorite = currentSong?.id in favoriteIds,
                                 isDailyLimitReached = isDailyLimitReached,
                                 dailyLimitMinutes = settings.dailyLimitMinutes,
                                 isBedtimeActive = isBedtimeActive,
                                 autoPlayNext = settings.autoPlayNext,
+                                isDownloaded = currentSong?.id in downloadedAudioIds,
+                                downloadProgress = currentSong?.let { audioDownloadProgress[it.id] },
                                 onBack = { navController.popBackStack() },
                                 onTogglePlayPause = { viewModel.togglePlayPause() },
                                 onNext = { viewModel.playNext() },
@@ -407,9 +456,11 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 onToggleAutoPlayNext = { viewModel.setAutoPlayNext(!settings.autoPlayNext) },
                                 onSetFullscreen = { viewModel.setFullscreen(it) },
                                 onToggleFavorite = {
-                                    playerState.currentSong?.let { viewModel.toggleFavorite(it.id) }
+                                    currentSong?.let { viewModel.toggleFavorite(it.id) }
                                 },
                                 onSetSleepTimer = { viewModel.setSleepTimerMinutes(it) },
+                                onSetPlaybackSpeed = { viewModel.setPlaybackSpeed(it) },
+                                onToggleDownloadAudio = ::handleToggleDownloadAudio,
                                 onSubmitReport = { song, reason, details ->
                                     viewModel.submitSongReport(song, reason, details)
                                 },
@@ -418,46 +469,32 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 },
                                 onYouTubeEnded = { viewModel.onYouTubeEnded() },
                                 onYouTubeError = { viewModel.onYouTubeError(it) },
-                                onLifecyclePause = { viewModel.pausePlayback() },
+                                onLifecyclePause = { viewModel.pauseYouTubeOnLifecycleStop() },
                                 onUnlockDailyLimit = {
-                                    requestParentalUnlock(
-                                        if (strings.language == AppLanguage.AR) "تمديد وقت المشاهدة" else "Extend Watch Time",
-                                    ) {
-                                        viewModel.resetTodayWatchTime()
-                                    }
+                                    viewModel.resetTodayWatchTime()
                                 },
                                 onUnlockBedtime = {
-                                    requestParentalUnlock(
-                                        if (strings.language == AppLanguage.AR) "فتح وقت النوم" else "Unlock Bedtime",
-                                    ) {
-                                        viewModel.unlockBedtimeTemporarily()
-                                    }
+                                    viewModel.unlockBedtimeTemporarily()
                                 },
                                 onPlayNextCard = { upcoming ->
+                                    ensureNotificationPermissionForAudio(upcoming)
                                     viewModel.playSong(upcoming, playerState.queue)
                                 },
                                 onShareSong = { song ->
-                                    requestParentalUnlock(
-                                        if (strings.language == AppLanguage.AR) "قفل الوالدين قبل المشاركة" else "Parental Gate: Share",
-                                    ) {
-                                        val shareText = "أنشودة بدون موسيقى: ${song.title}\n${song.youtubeUrl}"
-                                        val intent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(Intent.EXTRA_TEXT, shareText)
-                                        }
-                                        context.startActivity(Intent.createChooser(intent, strings.share))
+                                    val targetUrl = if (song.isAudioFile) song.audioUrl.orEmpty() else song.youtubeUrl
+                                    val shareText = "أنشودة بدون موسيقى: ${song.title}\n$targetUrl"
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, shareText)
                                     }
+                                    context.startActivity(Intent.createChooser(intent, strings.share))
                                 },
                                 onOpenExternalUrl = { url ->
                                     val parsed = runCatching { Uri.parse(url) }.getOrNull()
                                     val scheme = parsed?.scheme?.lowercase()
                                     if (parsed != null && (scheme == "https" || scheme == "http")) {
-                                        requestParentalUnlock(
-                                            if (strings.language == AppLanguage.AR) "قفل الوالدين قبل الرابط الخارجي" else "Parental Gate: External Link",
-                                        ) {
-                                            runCatching {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, parsed))
-                                            }
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, parsed))
                                         }
                                     }
                                 },
@@ -472,7 +509,11 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 favoriteIds = favoriteIds,
                                 playlists = playlists,
                                 playbackPositions = playbackPositions,
+                                playCounts = playCounts,
+                                downloadedAudioIds = downloadedAudioIds,
+                                audioDownloadProgress = audioDownloadProgress,
                                 onPlaySong = { song, queue ->
+                                    ensureNotificationPermissionForAudio(song)
                                     viewModel.playSong(song, queue)
                                     navController.navigate(AppRoutes.PLAYER)
                                 },
@@ -483,6 +524,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 onCreatePlaylistWithSong = { name, songId ->
                                     viewModel.createPlaylist(name, songId)
                                 },
+                                onToggleDownloadAudio = ::handleToggleDownloadAudio,
                                 bottomContentPadding = bottomPadding,
                             )
                         }
@@ -494,7 +536,10 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 favoriteIds = favoriteIds,
                                 playlists = playlists,
                                 playbackPositions = playbackPositions,
+                                downloadedAudioIds = downloadedAudioIds,
+                                audioDownloadProgress = audioDownloadProgress,
                                 onPlaySong = { song, queue ->
+                                    ensureNotificationPermissionForAudio(song)
                                     viewModel.playSong(song, queue)
                                     navController.navigate(AppRoutes.PLAYER)
                                 },
@@ -519,6 +564,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 onCreatePlaylistWithSong = { name, songId ->
                                     viewModel.createPlaylist(name, songId)
                                 },
+                                onToggleDownloadAudio = ::handleToggleDownloadAudio,
                                 bottomContentPadding = bottomPadding,
                             )
                         }
@@ -532,6 +578,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 weeklyWatchHistory = weeklyWatchHistory,
                                 isSupabaseConfigured = viewModel.isSupabaseConfigured,
                                 onSetDarkTheme = { viewModel.setThemeDark(it) },
+                                onSetColorTheme = { viewModel.setColorTheme(it) },
                                 onSetLanguage = { viewModel.setLanguage(it) },
                                 onSetFontScale = { viewModel.setFontScale(it) },
                                 onSetDailyLimitMinutes = { viewModel.setDailyLimitMinutes(it) },
@@ -544,6 +591,26 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 onResetTodayWatchTime = { viewModel.resetTodayWatchTime() },
                                 onClearHistory = { viewModel.clearHistory() },
                                 onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
+                                onShareApp = {
+                                    val repoLink = if (BuildConfig.UPDATE_REPO.isNotBlank()) {
+                                        "\nhttps://github.com/${BuildConfig.UPDATE_REPO}/releases/latest"
+                                    } else {
+                                        ""
+                                    }
+                                    val shareText = if (settings.language == AppLanguage.AR) {
+                                        "تطبيق أناشيد الكرتون بدون موسيقى للأطفال — محتوى آمن بدون موسيقى$repoLink"
+                                    } else {
+                                        "Cartoon Nasheeds (Music-Free) — Safe kids nasheeds$repoLink"
+                                    }
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, shareText)
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, strings.shareAppTitle))
+                                },
+                                onSubmitSuggestion = { title, notes ->
+                                    viewModel.submitSuggestion(title, notes)
+                                },
                                 onOpenAdmin = {
                                     navController.navigate(AppRoutes.ADMIN)
                                 },
@@ -561,6 +628,9 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 onSignOut = { viewModel.signOutAdmin() },
                                 onFetchYouTubeMeta = { viewModel.fetchYouTubeMetadataForAdmin(it) },
                                 onClearYouTubeMeta = { viewModel.clearFetchedYouTubeMeta() },
+                                onUploadAudio = { name, bytes, mime ->
+                                    viewModel.uploadAudioForAdmin(name, bytes, mime)
+                                },
                                 onSaveSong = { song, isNew, onDone ->
                                     viewModel.saveSongAdmin(song, isNew, onDone)
                                 },
@@ -570,6 +640,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 },
                                 onDeleteCategory = { viewModel.deleteCategoryAdmin(it) },
                                 onDeleteReport = { viewModel.deleteReportAdmin(it) },
+                                onDeleteSuggestion = { viewModel.deleteSuggestionAdmin(it) },
                                 onImportPlaylist = { url, catId, onDone ->
                                     viewModel.importPlaylistAsDrafts(url, catId, onDone)
                                 },
@@ -586,27 +657,25 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 bottomContentPadding = bottomPadding,
                             )
                         }
+                        }
+                        if (railDockedMiniPlayer && playerState.currentSong != null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = innerPadding.calculateBottomPadding()),
+                            ) {
+                                MiniPlayerBar(
+                                    song = playerState.currentSong!!,
+                                    isPlaying = playerState.isPlaying,
+                                    onOpenPlayer = { navController.navigate(AppRoutes.PLAYER) },
+                                    onTogglePlayPause = { viewModel.togglePlayPause() },
+                                    onNext = { viewModel.playNext() },
+                                )
+                            }
+                        }
                     }
                 }
             }
-        }
-
-        pendingParentalAction?.let { action ->
-            val gateSubtitle = if (strings.language == AppLanguage.AR) {
-                "هذا القسم مخصص للوالدين فقط لحماية الأطفال"
-            } else {
-                "This section is protected for parents only"
-            }
-            ParentalGateDialog(
-                title = parentalGateTitle,
-                subtitle = gateSubtitle,
-                onDismiss = { pendingParentalAction = null },
-                onUnlocked = {
-                    val toRun = action
-                    pendingParentalAction = null
-                    unlockedActionChannel.trySend(toRun)
-                },
-            )
         }
 
         if (updateState.showUpdateDialog && updateState.availableUpdate != null) {

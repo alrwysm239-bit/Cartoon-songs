@@ -6,6 +6,8 @@ import com.example.data.model.AppAnnouncement
 import com.example.data.model.Category
 import com.example.data.model.ReportItem
 import com.example.data.model.Song
+import com.example.data.model.SongMediaType
+import com.example.data.model.SuggestionItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -14,6 +16,8 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class SupabaseRepository {
@@ -64,7 +68,7 @@ class SupabaseRepository {
     suspend fun fetchPublishedSongs(): Result<List<Song>> = withContext(Dispatchers.IO) {
         if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
         fetchSongsWithFallback(
-            baseQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at,play_count&published=eq.true&order=sort_order.asc,created_at.desc",
+            baseQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at,play_count,media_type,audio_url,audio_storage_path,lyrics&published=eq.true&order=sort_order.asc,created_at.desc",
             legacyQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at&published=eq.true&order=sort_order.asc,created_at.desc",
             bearerToken = anonKey,
             errorPrefix = "خطأ في جلب الأناشيد",
@@ -131,6 +135,32 @@ class SupabaseRepository {
             }
         }
 
+    suspend fun submitSuggestion(title: String, notes: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!isConfigured) return@withContext Result.success(Unit)
+            val safeTitle = title.trim().take(200)
+            val safeNotes = notes.trim().take(500)
+            val payload = JSONObject()
+                .put("title", safeTitle)
+                .put("notes", safeNotes.ifBlank { JSONObject.NULL })
+                .toString()
+
+            val request = Request.Builder()
+                .url("$baseUrl/rest/v1/suggestions")
+                .supabaseHeaders()
+                .header("Prefer", "return=minimal")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+
+            runCatching {
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("تعذر إرسال الاقتراح (${response.code})")
+                    }
+                }
+            }
+        }
+
     suspend fun signInAdmin(email: String, password: String): Result<AdminSession> =
         withContext(Dispatchers.IO) {
             if (!isConfigured) {
@@ -189,7 +219,7 @@ class SupabaseRepository {
         withContext(Dispatchers.IO) {
             if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
             fetchSongsWithFallback(
-                baseQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at,play_count&order=sort_order.asc,created_at.desc",
+                baseQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at,play_count,media_type,audio_url,audio_storage_path,lyrics&order=sort_order.asc,created_at.desc",
                 legacyQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at&order=sort_order.asc,created_at.desc",
                 bearerToken = accessToken,
                 errorPrefix = "خطأ في جلب أناشيد لوحة التحكم",
@@ -228,6 +258,18 @@ class SupabaseRepository {
                     IllegalArgumentException("لا يمكن نشر النشيد قبل تأكيد خلوه من الموسيقى")
                 )
             }
+            if (song.mediaType == SongMediaType.AUDIO) {
+                if (song.audioUrl.isNullOrBlank()) {
+                    return@withContext Result.failure(
+                        IllegalArgumentException("يرجى رفع الملف الصوتي أو إدخال رابطه")
+                    )
+                }
+                if (song.sourcePermission.isNullOrBlank()) {
+                    return@withContext Result.failure(
+                        IllegalArgumentException("حقل المصدر والإذن إلزامي للملفات الصوتية")
+                    )
+                }
+            }
             if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
 
             // If marking this song as featured ("نشيد اليوم"), clear featured on other songs first
@@ -262,6 +304,10 @@ class SupabaseRepository {
                 put("published", song.published)
                 put("featured", song.featured)
                 put("sort_order", song.sortOrder)
+                put("media_type", song.mediaType.rawValue)
+                put("audio_url", song.audioUrl?.trim().takeIf { !it.isNullOrBlank() } ?: JSONObject.NULL)
+                put("audio_storage_path", song.audioStoragePath?.trim().takeIf { !it.isNullOrBlank() } ?: JSONObject.NULL)
+                put("lyrics", song.lyrics?.trim().takeIf { !it.isNullOrBlank() } ?: JSONObject.NULL)
             }
 
             val request = if (isNew) {
@@ -284,7 +330,7 @@ class SupabaseRepository {
                 client.newCall(request).execute().use { response ->
                     val body = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
-                        throw IllegalStateException("تعذر حفظ النشيد (${response.code})")
+                        throw IllegalStateException("تعذر حفظ النشيد (${response.code}) — تأكد من تنفيذ migration_v3.sql")
                     }
                     val arr = JSONArray(body)
                     if (arr.length() > 0) parseSongs(arr).first() else song
@@ -292,7 +338,67 @@ class SupabaseRepository {
             }
         }
 
-    suspend fun deleteSongAdmin(accessToken: String, songId: String): Result<Unit> =
+    data class UploadedAudioResult(
+        val storagePath: String,
+        val publicUrl: String,
+    )
+
+    suspend fun uploadAudioFileAdmin(
+        accessToken: String,
+        originalFileName: String,
+        bytes: ByteArray,
+        mimeType: String,
+    ): Result<UploadedAudioResult> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
+        if (bytes.isEmpty()) return@withContext Result.failure(IllegalArgumentException("الملف الصوتي فارغ"))
+        val ext = originalFileName.substringAfterLast('.', "mp3")
+            .lowercase()
+            .replace(Regex("[^a-z0-9]"), "")
+            .ifBlank { "mp3" }
+        val storagePath = "audio/${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.$ext"
+        val encodedPath = storagePath.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8") }
+        val safeMime = mimeType.ifBlank { "audio/mpeg" }.toMediaType()
+
+        val request = Request.Builder()
+            .url("$baseUrl/storage/v1/object/nasheed-audio/$encodedPath")
+            .header("apikey", anonKey)
+            .header("Authorization", "Bearer $accessToken")
+            .header("x-upsert", "true")
+            .post(bytes.toRequestBody(safeMime))
+            .build()
+
+        runCatching {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("فشل رفع الملف الصوتي (${response.code}) — تأكد من تنفيذ migration_v3.sql")
+                }
+                val publicUrl = "$baseUrl/storage/v1/object/public/nasheed-audio/$storagePath"
+                UploadedAudioResult(storagePath = storagePath, publicUrl = publicUrl)
+            }
+        }
+    }
+
+    suspend fun deleteAudioFileAdmin(accessToken: String, storagePath: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!isConfigured || storagePath.isBlank()) return@withContext Result.success(Unit)
+            val cleanPath = storagePath.trimStart('/')
+            val encodedPath = cleanPath.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8") }
+            val request = Request.Builder()
+                .url("$baseUrl/storage/v1/object/nasheed-audio/$encodedPath")
+                .header("apikey", anonKey)
+                .header("Authorization", "Bearer $accessToken")
+                .delete()
+                .build()
+            runCatching {
+                client.newCall(request).execute().close()
+            }
+        }
+
+    suspend fun deleteSongAdmin(
+        accessToken: String,
+        songId: String,
+        audioStoragePath: String? = null,
+    ): Result<Unit> =
         withContext(Dispatchers.IO) {
             if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
             val request = Request.Builder()
@@ -306,6 +412,9 @@ class SupabaseRepository {
                     if (!response.isSuccessful) {
                         throw IllegalStateException("تعذر حذف النشيد (${response.code})")
                     }
+                }
+                if (!audioStoragePath.isNullOrBlank()) {
+                    deleteAudioFileAdmin(accessToken, audioStoragePath)
                 }
             }
         }
@@ -414,6 +523,60 @@ class SupabaseRepository {
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         throw IllegalStateException("تعذر حذف البلاغ (${response.code})")
+                    }
+                }
+            }
+        }
+
+    suspend fun fetchSuggestionsAdmin(accessToken: String): Result<List<SuggestionItem>> =
+        withContext(Dispatchers.IO) {
+            if (!isConfigured) return@withContext Result.success(emptyList())
+            val request = Request.Builder()
+                .url("$baseUrl/rest/v1/suggestions?select=id,title,notes,created_at&order=created_at.desc")
+                .supabaseHeaders(accessToken)
+                .get()
+                .build()
+
+            runCatching {
+                client.newCall(request).execute().use { response ->
+                    if (response.code == 404 || response.code == 400) {
+                        return@use emptyList()
+                    }
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("تعذر جلب الاقتراحات (${response.code})")
+                    }
+                    val arr = JSONArray(body)
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.getJSONObject(i)
+                            add(
+                                SuggestionItem(
+                                    id = obj.getString("id"),
+                                    title = obj.optString("title", ""),
+                                    notes = obj.optString("notes", "").let { if (it == "null") "" else it },
+                                    createdAt = obj.optString("created_at", ""),
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+    suspend fun deleteSuggestionAdmin(accessToken: String, suggestionId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
+            val request = Request.Builder()
+                .url("$baseUrl/rest/v1/suggestions?id=eq.$suggestionId")
+                .supabaseHeaders(accessToken)
+                .delete()
+                .build()
+
+            runCatching {
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("تعذر حذف الاقتراح (${response.code})")
                     }
                 }
             }
@@ -533,6 +696,10 @@ class SupabaseRepository {
                     put("featured", s.featured)
                     put("sort_order", s.sortOrder)
                     put("play_count", s.playCount)
+                    put("media_type", s.mediaType.rawValue)
+                    put("audio_url", s.audioUrl ?: JSONObject.NULL)
+                    put("audio_storage_path", s.audioStoragePath ?: JSONObject.NULL)
+                    put("lyrics", s.lyrics ?: JSONObject.NULL)
                 })
             }
         })
@@ -584,10 +751,14 @@ class SupabaseRepository {
     private fun parseSongs(arr: JSONArray): List<Song> = buildList {
         for (i in 0 until arr.length()) {
             val obj = arr.getJSONObject(i)
-            val videoId = obj.optString("youtube_id", "")
+            val videoId = obj.optString("youtube_id", "").let { if (it == "null") "" else it }
             val rawThumb = obj.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" }
             val noMusic = obj.optBoolean("no_music", false)
             val rawPublished = obj.optBoolean("published", false)
+            val mediaType = SongMediaType.fromRaw(obj.optString("media_type").takeIf { it != "null" })
+            val audioUrl = obj.optString("audio_url").takeIf { it.isNotBlank() && it != "null" }
+            val audioStoragePath = obj.optString("audio_storage_path").takeIf { it.isNotBlank() && it != "null" }
+            val lyrics = obj.optString("lyrics").takeIf { it.isNotBlank() && it != "null" }
             add(
                 Song(
                     id = obj.optString("id", "song-$i"),
@@ -603,6 +774,10 @@ class SupabaseRepository {
                     sortOrder = obj.optInt("sort_order", 0),
                     createdAt = obj.optString("created_at").takeIf { it.isNotBlank() && it != "null" },
                     playCount = obj.optInt("play_count", 0),
+                    mediaType = mediaType,
+                    audioUrl = audioUrl,
+                    audioStoragePath = audioStoragePath,
+                    lyrics = lyrics,
                 )
             )
         }

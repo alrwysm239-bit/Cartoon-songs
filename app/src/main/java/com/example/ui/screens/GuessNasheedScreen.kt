@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,6 +51,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.model.AppLanguage
@@ -112,41 +115,53 @@ fun GuessNasheedScreen(
         buildQuestion(songs, categoryMap, lastTargetId)
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(colors.navyBackground)
-            .verticalScroll(rememberScrollState())
-            .padding(
-                start = 18.dp,
-                end = 18.dp,
-                top = 10.dp,
-                bottom = bottomContentPadding.calculateBottomPadding() + 18.dp,
-            ),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .background(colors.navyBackground),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 880.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    start = 18.dp,
+                    end = 18.dp,
+                    top = 10.dp,
+                    bottom = bottomContentPadding.calculateBottomPadding() + 20.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.testTag("quiz_back_btn"),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = strings.back,
-                    tint = colors.textPrimary,
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("quiz_back_btn"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = strings.back,
+                        tint = colors.textPrimary,
+                    )
+                }
+                Text(
+                    text = strings.quizTitle,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = if (colors.isDark) colors.yellow else NavyDeep,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 8.dp),
                 )
+                Spacer(modifier = Modifier.width(48.dp))
             }
-            Text(
-                text = strings.quizTitle,
-                style = MaterialTheme.typography.headlineMedium,
-                color = if (colors.isDark) colors.yellow else NavyDeep,
-            )
-            Spacer(modifier = Modifier.width(48.dp))
-        }
 
         // Points & Streak Cards
         Row(
@@ -287,8 +302,7 @@ fun GuessNasheedScreen(
                     modifier = Modifier.padding(24.dp),
                 )
             }
-            return
-        }
+        } else {
 
         // Clue Card
         Surface(
@@ -382,6 +396,7 @@ fun GuessNasheedScreen(
                         color = cardColor,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 52.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .clickable(enabled = !isAnswered) {
                                 selectedSongId = option.id
@@ -445,7 +460,9 @@ fun GuessNasheedScreen(
                         OutlinedButton(
                             onClick = { onPlaySong(question.target, songs) },
                             shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
                         ) {
                             Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = colors.yellow)
                             Spacer(modifier = Modifier.width(4.dp))
@@ -453,6 +470,8 @@ fun GuessNasheedScreen(
                                 text = if (strings.language == AppLanguage.AR) "تشغيل" else "Play",
                                 color = colors.yellow,
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Button(
@@ -465,13 +484,21 @@ fun GuessNasheedScreen(
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .testTag("quiz_next_btn"),
                         ) {
-                            Text(strings.quizNextQuestion, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = strings.quizNextQuestion,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
             }
         }
+        }
+    }
     }
 }

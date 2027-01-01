@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -36,10 +37,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AppLanguage
 import com.example.data.model.Category
 import com.example.data.model.Song
+import com.example.data.model.SongSortOption
 import com.example.data.model.UserPlaylist
+import com.example.data.model.parseIsoTimestampMillis
 import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.SongListCard
 import com.example.ui.theme.LocalAppColors
@@ -53,23 +58,28 @@ fun SearchScreen(
     favoriteIds: List<String>,
     playlists: List<UserPlaylist>,
     playbackPositions: Map<String, Float>,
+    playCounts: Map<String, Int> = emptyMap(),
+    downloadedAudioIds: Set<String> = emptySet(),
+    audioDownloadProgress: Map<String, Float> = emptyMap(),
     onPlaySong: (Song, List<Song>) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onAddSongToPlaylist: (String, String) -> Unit,
     onCreatePlaylistWithSong: (String, String) -> Unit,
+    onToggleDownloadAudio: (Song) -> Unit = {},
     bottomContentPadding: PaddingValues,
 ) {
     val colors = LocalAppColors.current
     val strings = LocalAppStrings.current
     var query by remember { mutableStateOf("") }
     var selectedCategoryId by remember { mutableStateOf<String?>(null) }
+    var sortOption by remember { mutableStateOf(SongSortOption.NEWEST) }
     var playlistTargetSong by remember { mutableStateOf<Song?>(null) }
 
     val categoryById = remember(categories) { categories.associateBy { it.id } }
 
-    val filteredSongs = remember(query, selectedCategoryId, songs, categoryById) {
+    val filteredSongs = remember(query, selectedCategoryId, sortOption, songs, categoryById, playCounts) {
         val q = query.trim().lowercase()
-        songs.filter { song ->
+        val matching = songs.filter { song ->
             val matchesCat = selectedCategoryId == null || song.categoryId == selectedCategoryId
             if (!matchesCat) return@filter false
             if (q.isEmpty()) return@filter true
@@ -79,35 +89,51 @@ fun SearchScreen(
                 catName.contains(q) ||
                 song.keywordsList.any { it.lowercase().contains(q) }
         }
+        when (sortOption) {
+            SongSortOption.DEFAULT -> matching.sortedBy { it.sortOrder }
+            SongSortOption.MOST_PLAYED -> matching.sortedByDescending { it.playCount + (playCounts[it.id] ?: 0) }
+            SongSortOption.NEWEST -> matching.sortedByDescending { parseIsoTimestampMillis(it.createdAt) ?: 0L }
+            SongSortOption.ALPHABETICAL -> matching.sortedBy { it.title }
+        }
     }
 
-    LazyColumn(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.navyBackground),
-        contentPadding = PaddingValues(
-            start = 18.dp,
-            end = 18.dp,
-            top = 12.dp,
-            bottom = bottomContentPadding.calculateBottomPadding() + 16.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        item {
-            Text(
-                text = strings.searchTitle,
-                style = MaterialTheme.typography.headlineMedium,
-                color = if (colors.isDark) colors.yellow else NavyDeep,
-            )
-        }
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 960.dp),
+            contentPadding = PaddingValues(
+                start = 18.dp,
+                end = 18.dp,
+                top = 12.dp,
+                bottom = bottomContentPadding.calculateBottomPadding() + 16.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                Text(
+                    text = strings.searchTitle,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = if (colors.isDark) colors.yellow else NavyDeep,
+                )
+            }
 
-        item {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = {
-                    Text(strings.searchPlaceholder)
-                },
+            item {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = {
+                        Text(
+                            text = strings.searchPlaceholder,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                 leadingIcon = {
                     Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.yellow)
                 },
@@ -179,6 +205,38 @@ fun SearchScreen(
             }
         }
 
+        // Sort Chips
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SongSortOption.entries.forEach { option ->
+                    val selected = sortOption == option
+                    FilterChip(
+                        selected = selected,
+                        onClick = { sortOption = option },
+                        label = {
+                            Text(
+                                text = if (strings.language == AppLanguage.AR) option.labelAr else option.labelEn,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colors.purple,
+                            selectedLabelColor = androidx.compose.ui.graphics.Color.White,
+                            containerColor = colors.cardBackground,
+                            labelColor = colors.textSecondary,
+                        ),
+                        border = null,
+                        modifier = Modifier.testTag("search_sort_${option.name}"),
+                    )
+                }
+            }
+        }
+
         if (filteredSongs.isEmpty()) {
             item {
                 Box(
@@ -214,12 +272,20 @@ fun SearchScreen(
                     categoryName = categoryById[song.categoryId]?.name,
                     isFavorite = song.id in favoriteIds,
                     savedPositionSeconds = playbackPositions[song.id] ?: 0f,
+                    isDownloaded = song.id in downloadedAudioIds,
+                    downloadProgress = audioDownloadProgress[song.id],
                     onPlay = { onPlaySong(song, filteredSongs) },
                     onToggleFavorite = { onToggleFavorite(song.id) },
                     onAddToPlaylist = { playlistTargetSong = song },
+                    onToggleDownload = if (song.isAudioFile) {
+                        { onToggleDownloadAudio(song) }
+                    } else {
+                        null
+                    },
                 )
             }
         }
+    }
     }
 
     playlistTargetSong?.let { target ->

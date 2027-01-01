@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -27,14 +30,18 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesomeMotion
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -69,6 +76,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
+import com.example.data.model.AppColorTheme
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppSettings
 import com.example.data.model.Category
@@ -76,6 +84,8 @@ import com.example.data.model.DailyWatchEntry
 import com.example.data.model.FontScaleLevel
 import com.example.data.model.Song
 import com.example.ui.AppUpdateUiState
+import com.example.ui.components.SuggestNasheedDialog
+import com.example.ui.components.parseHexColor
 import com.example.ui.theme.LocalAppColors
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.NavyDeep
@@ -93,6 +103,7 @@ fun SettingsScreen(
     weeklyWatchHistory: List<DailyWatchEntry>,
     isSupabaseConfigured: Boolean,
     onSetDarkTheme: (Boolean) -> Unit,
+    onSetColorTheme: (AppColorTheme) -> Unit = {},
     onSetLanguage: (AppLanguage) -> Unit,
     onSetFontScale: (FontScaleLevel) -> Unit,
     onSetDailyLimitMinutes: (Int) -> Unit,
@@ -103,6 +114,8 @@ fun SettingsScreen(
     onResetTodayWatchTime: () -> Unit,
     onClearHistory: () -> Unit,
     onCheckForUpdates: () -> Unit,
+    onShareApp: () -> Unit = {},
+    onSubmitSuggestion: (String, String) -> Unit = { _, _ -> },
     onOpenAdmin: () -> Unit,
     bottomContentPadding: PaddingValues,
 ) {
@@ -113,6 +126,7 @@ fun SettingsScreen(
     var showClearConfirm by remember { mutableStateOf(false) }
     var showBedtimeDialog by remember { mutableStateOf(false) }
     var showHideContentDialog by remember { mutableStateOf(false) }
+    var showSuggestDialog by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -145,6 +159,13 @@ fun SettingsScreen(
                         color = colors.textSecondary,
                     )
                 }
+            }
+
+            item {
+                SettingsSectionHeader(
+                    title = strings.generalSectionTitle,
+                    accentColor = colors.turquoise,
+                )
             }
 
             // Language Switcher
@@ -185,6 +206,8 @@ fun SettingsScreen(
                                         Text(
                                             text = lang.label,
                                             fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
@@ -196,6 +219,7 @@ fun SettingsScreen(
                                     border = null,
                                     modifier = Modifier
                                         .weight(1f)
+                                        .heightIn(min = 48.dp)
                                         .testTag("lang_chip_${lang.name}"),
                                 )
                             }
@@ -255,6 +279,90 @@ fun SettingsScreen(
                 }
             }
 
+            // UI Color Theme Palette Picker
+            item {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.cardBackground,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Palette,
+                                contentDescription = null,
+                                tint = colors.pink,
+                                modifier = Modifier.size(24.dp),
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = strings.colorThemeTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.textPrimary,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            AppColorTheme.entries.forEach { theme ->
+                                val selected = settings.colorTheme == theme
+                                val primaryColor = parseHexColor(theme.primaryHex, colors.navyBackground)
+                                val accentColor = parseHexColor(theme.accentHex, colors.yellow)
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (selected) colors.cardElevated else colors.cardElevated.copy(alpha = 0.45f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .border(
+                                            width = if (selected) 2.dp else 0.dp,
+                                            color = if (selected) colors.yellow else Color.Transparent,
+                                            shape = RoundedCornerShape(16.dp),
+                                        )
+                                        .clickable { onSetColorTheme(theme) }
+                                        .testTag("color_theme_${theme.name}"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(26.dp)
+                                                .clip(CircleShape)
+                                                .background(primaryColor)
+                                                .border(2.dp, accentColor, CircleShape),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (selected) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = if (strings.language == AppLanguage.AR) theme.labelAr else theme.labelEn,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) colors.textPrimary else colors.textSecondary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Font Size
             item {
                 Surface(
@@ -293,6 +401,8 @@ fun SettingsScreen(
                                         Text(
                                             text = if (strings.language == AppLanguage.AR) level.labelAr else level.labelEn,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
@@ -304,6 +414,7 @@ fun SettingsScreen(
                                     border = null,
                                     modifier = Modifier
                                         .weight(1f)
+                                        .heightIn(min = 48.dp)
                                         .testTag("font_chip_${level.name}"),
                                 )
                             }
@@ -367,6 +478,15 @@ fun SettingsScreen(
                 }
             }
 
+            // Parents Section (normal accessible section in Settings)
+            item {
+                SettingsSectionHeader(
+                    title = strings.parentsSectionTitle,
+                    accentColor = colors.pink,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+
             // Daily Watch Limit
             item {
                 Surface(
@@ -425,8 +545,10 @@ fun SettingsScreen(
 
                         val limits = listOf(0, 15, 30, 45, 60)
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             limits.forEach { mins ->
                                 val selected = settings.dailyLimitMinutes == mins
@@ -442,7 +564,13 @@ fun SettingsScreen(
                                 FilterChip(
                                     selected = selected,
                                     onClick = { onSetDailyLimitMinutes(mins) },
-                                    label = { Text(label, fontWeight = FontWeight.Bold) },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                        )
+                                    },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = colors.pink,
                                         selectedLabelColor = Color.White,
@@ -450,7 +578,7 @@ fun SettingsScreen(
                                         labelColor = colors.textSecondary,
                                     ),
                                     border = null,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.heightIn(min = 48.dp),
                                 )
                             }
                         }
@@ -546,6 +674,14 @@ fun SettingsScreen(
                 )
             }
 
+            item {
+                SettingsSectionHeader(
+                    title = if (strings.language == AppLanguage.AR) "البيانات والإدارة" else "Data & Management",
+                    accentColor = colors.yellow,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+
             // Clear History
             item {
                 SettingsActionCard(
@@ -575,6 +711,30 @@ fun SettingsScreen(
                     },
                     onClick = { showPrivacyDialog = true },
                     testTag = "settings_privacy_btn",
+                )
+            }
+
+            // Suggest a Nasheed
+            item {
+                SettingsActionCard(
+                    icon = Icons.Rounded.Lightbulb,
+                    iconTint = colors.yellow,
+                    title = strings.suggestNasheedTitle,
+                    subtitle = strings.suggestNasheedSubtitle,
+                    onClick = { showSuggestDialog = true },
+                    testTag = "settings_suggest_btn",
+                )
+            }
+
+            // Share App
+            item {
+                SettingsActionCard(
+                    icon = Icons.Rounded.Share,
+                    iconTint = colors.purple,
+                    title = strings.shareAppTitle,
+                    subtitle = strings.shareAppSubtitle,
+                    onClick = onShareApp,
+                    testTag = "settings_share_app_btn",
                 )
             }
 
@@ -726,7 +886,12 @@ fun SettingsScreen(
             containerColor = colors.cardBackground,
             title = { Text(strings.bedtimeTitle, color = colors.yellow) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -916,21 +1081,27 @@ fun SettingsScreen(
             containerColor = colors.cardBackground,
             title = { Text(strings.privacyPolicyTitle, color = colors.turquoise) },
             text = {
-                Text(
-                    text = if (strings.language == AppLanguage.AR) {
-                        "• التطبيق موجه للأطفال والآباء ولا يجمع أي بيانات شخصية أو مواقع جغرافية.\n" +
-                            "• تُحفظ المفضلة وقوائم التشغيل وسجل الاستماع وملف الطفل محلياً على جهازك فقط.\n" +
-                            "• يتم تشغيل المرئيات عبر مشغل يوتيوب الرسمي (IFrame Player API) دون تنزيل أو تشغيل بالخلفية.\n" +
-                            "• لا يطلب التطبيق أذونات حساسة، ويحمي الإعدادات والروابط الخارجية بقفل الوالدين، ولوحة التحكم بتسجيل دخول المشرف."
-                    } else {
-                        "• Kid-safe and parent-controlled: zero personal data or location tracking.\n" +
-                            "• Favorites, playlists, kid profile, quiz points, and watch history stay on your device.\n" +
-                            "• Videos play strictly through the official YouTube IFrame Player API with no downloading or background playback.\n" +
-                            "• Settings and external links are protected by a Parental Gate, and admin controls require authenticated Supabase access."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textPrimary,
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = if (strings.language == AppLanguage.AR) {
+                            "• التطبيق موجه للأطفال والآباء ولا يجمع أي بيانات شخصية أو مواقع جغرافية.\n" +
+                                "• تُحفظ المفضلة وقوائم التشغيل وسجل الاستماع وملف الطفل محلياً على جهازك فقط.\n" +
+                                "• يتم تشغيل المرئيات عبر مشغل يوتيوب الرسمي (IFrame Player API) دون تنزيل أو تشغيل بالخلفية.\n" +
+                                "• لا يطلب التطبيق أذونات حساسة، ويوفر ضوابط للوالدين في الإعدادات، كما تبقى لوحة التحكم محمية بتسجيل دخول المشرف."
+                        } else {
+                            "• Kid-safe and parent-controlled: zero personal data or location tracking.\n" +
+                                "• Favorites, playlists, kid profile, quiz points, and watch history stay on your device.\n" +
+                                "• Videos play strictly through the official YouTube IFrame Player API with no downloading or background playback.\n" +
+                                "• No sensitive permissions required; parent controls live in Settings and admin controls require authenticated Supabase access."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textPrimary,
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = { showPrivacyDialog = false }) {
@@ -946,25 +1117,38 @@ fun SettingsScreen(
             containerColor = colors.cardBackground,
             title = { Text(strings.aboutAppTitle, color = colors.yellow) },
             text = {
-                Text(
-                    text = if (strings.language == AppLanguage.AR) {
-                        "أناشيد الكرتون بدون موسيقى\n\n" +
-                            "منصة منتقاة بعناية لتقديم أناشيد الكرتون الخالية من الموسيقى للأطفال، مع ضوابط أبوية للحد اليومي ووقت النوم ومؤقت النوم.\n\n" +
-                            "تُعرض المقاطع عبر مشغل يوتيوب الرسمي مع الحفاظ على حقوق الناشرين وعدم استخدام أي شعارات أو شخصيات مملوكة للقنوات."
-                    } else {
-                        "Cartoon Nasheeds (Music-Free)\n\n" +
-                            "A curated, kid-friendly platform for music-free nasheeds with daily watch limits, bedtime controls, sleep timer, and interactive quizzes.\n\n" +
-                            "All videos stream via the official YouTube IFrame Player API without copyrighted channel logos or characters."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textPrimary,
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = if (strings.language == AppLanguage.AR) {
+                            "أناشيد الكرتون بدون موسيقى\n\n" +
+                                "منصة منتقاة بعناية لتقديم أناشيد الكرتون الخالية من الموسيقى للأطفال، مع ضوابط أبوية للحد اليومي ووقت النوم ومؤقت النوم.\n\n" +
+                                "تُعرض المقاطع عبر مشغل يوتيوب الرسمي مع الحفاظ على حقوق الناشرين وعدم استخدام أي شعارات أو شخصيات مملوكة للقنوات."
+                        } else {
+                            "Cartoon Nasheeds (Music-Free)\n\n" +
+                                "A curated, kid-friendly platform for music-free nasheeds with daily watch limits, bedtime controls, sleep timer, and interactive quizzes.\n\n" +
+                                "All videos stream via the official YouTube IFrame Player API without copyrighted channel logos or characters."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textPrimary,
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = { showAboutDialog = false }) {
                     Text(strings.close, color = colors.yellow, fontWeight = FontWeight.Bold)
                 }
             },
+        )
+    }
+
+    if (showSuggestDialog) {
+        SuggestNasheedDialog(
+            onDismiss = { showSuggestDialog = false },
+            onSubmit = onSubmitSuggestion,
         )
     }
 }
@@ -1019,7 +1203,12 @@ private fun WeeklyWatchReportCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.BarChart,
                         contentDescription = null,
@@ -1185,3 +1374,32 @@ private fun SettingsActionCard(
         }
     }
 }
+
+@Composable
+private fun SettingsSectionHeader(
+    title: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(width = 8.dp, height = 20.dp)
+                .clip(RoundedCornerShape(50))
+                .background(accentColor),
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = accentColor,
+        )
+    }
+}
+

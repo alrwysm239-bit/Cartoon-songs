@@ -101,15 +101,137 @@ val AppShapes = Shapes(
     extraLarge = RoundedCornerShape(32.dp),
 )
 
+private fun buildExtraColors(darkTheme: Boolean, colorTheme: com.example.data.model.AppColorTheme): AppExtraColors {
+    return when (colorTheme) {
+        com.example.data.model.AppColorTheme.ROYAL -> if (darkTheme) {
+            DarkExtraColors
+        } else {
+            LightExtraColors
+        }
+        com.example.data.model.AppColorTheme.EMERALD -> if (darkTheme) {
+            AppExtraColors(
+                isDark = true,
+                navyBackground = EmeraldDarkBg,
+                cardBackground = EmeraldDarkCard,
+                cardElevated = EmeraldDarkCardElevated,
+                navPillBackground = EmeraldDarkNav,
+                textPrimary = TextWhite,
+                textSecondary = Color(0xFFB7E4E0),
+                yellow = AccentYellow,
+                pink = AccentPink,
+                turquoise = AccentTurquoise,
+                purple = AccentPurple,
+                divider = EmeraldDarkDivider,
+            )
+        } else {
+            AppExtraColors(
+                isDark = false,
+                navyBackground = EmeraldLightBg,
+                cardBackground = EmeraldLightCard,
+                cardElevated = EmeraldLightCardElevated,
+                navPillBackground = EmeraldLightCard,
+                textPrimary = EmeraldLightTextPrimary,
+                textSecondary = EmeraldLightTextSecondary,
+                yellow = AccentYellow,
+                pink = AccentPink,
+                turquoise = AccentTurquoise,
+                purple = AccentPurple,
+                divider = Color(0xFFC3EAE4),
+            )
+        }
+        com.example.data.model.AppColorTheme.PLUM -> if (darkTheme) {
+            AppExtraColors(
+                isDark = true,
+                navyBackground = PlumDarkBg,
+                cardBackground = PlumDarkCard,
+                cardElevated = PlumDarkCardElevated,
+                navPillBackground = PlumDarkNav,
+                textPrimary = TextWhite,
+                textSecondary = Color(0xFFE0C8F2),
+                yellow = AccentYellow,
+                pink = AccentPink,
+                turquoise = AccentTurquoise,
+                purple = AccentPurple,
+                divider = PlumDarkDivider,
+            )
+        } else {
+            AppExtraColors(
+                isDark = false,
+                navyBackground = PlumLightBg,
+                cardBackground = PlumLightCard,
+                cardElevated = PlumLightCardElevated,
+                navPillBackground = PlumLightCard,
+                textPrimary = PlumLightTextPrimary,
+                textSecondary = PlumLightTextSecondary,
+                yellow = AccentYellow,
+                pink = AccentPink,
+                turquoise = AccentTurquoise,
+                purple = AccentPurple,
+                divider = Color(0xFFE5CCF5),
+            )
+        }
+        com.example.data.model.AppColorTheme.OCEAN -> if (darkTheme) {
+            AppExtraColors(
+                isDark = true,
+                navyBackground = OceanDarkBg,
+                cardBackground = OceanDarkCard,
+                cardElevated = OceanDarkCardElevated,
+                navPillBackground = OceanDarkNav,
+                textPrimary = TextWhite,
+                textSecondary = Color(0xFFC2D9FA),
+                yellow = AccentYellow,
+                pink = AccentPink,
+                turquoise = AccentTurquoise,
+                purple = AccentPurple,
+                divider = OceanDarkDivider,
+            )
+        } else {
+            AppExtraColors(
+                isDark = false,
+                navyBackground = OceanLightBg,
+                cardBackground = OceanLightCard,
+                cardElevated = OceanLightCardElevated,
+                navPillBackground = OceanLightCard,
+                textPrimary = OceanLightTextPrimary,
+                textSecondary = OceanLightTextSecondary,
+                yellow = AccentYellow,
+                pink = AccentPink,
+                turquoise = AccentTurquoise,
+                purple = AccentPurple,
+                divider = Color(0xFFC8DDFC),
+            )
+        }
+    }
+}
+
 @Composable
 fun AnasheedTheme(
     darkTheme: Boolean = true,
+    colorTheme: com.example.data.model.AppColorTheme = com.example.data.model.AppColorTheme.ROYAL,
     fontScale: Float = 1.0f,
     language: com.example.data.model.AppLanguage = com.example.data.model.AppLanguage.AR,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = if (darkTheme) AppDarkColorScheme else AppLightColorScheme
-    val extraColors = if (darkTheme) DarkExtraColors else LightExtraColors
+    val extraColors = buildExtraColors(darkTheme, colorTheme)
+    val colorScheme = if (darkTheme) {
+        AppDarkColorScheme.copy(
+            background = extraColors.navyBackground,
+            surface = extraColors.cardBackground,
+            surfaceVariant = extraColors.cardElevated,
+            onSurfaceVariant = extraColors.textSecondary,
+            outline = extraColors.divider,
+        )
+    } else {
+        AppLightColorScheme.copy(
+            background = extraColors.navyBackground,
+            onBackground = extraColors.textPrimary,
+            surface = extraColors.cardBackground,
+            onSurface = extraColors.textPrimary,
+            surfaceVariant = extraColors.cardElevated,
+            onSurfaceVariant = extraColors.textSecondary,
+            outline = extraColors.divider,
+        )
+    }
     val typography = createAppTypography(fontScale)
     val layoutDirection = if (language == com.example.data.model.AppLanguage.AR) {
         LayoutDirection.Rtl

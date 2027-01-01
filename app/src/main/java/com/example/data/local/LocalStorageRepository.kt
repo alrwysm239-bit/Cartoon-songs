@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppAnnouncement
+import com.example.data.model.AppColorTheme
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppSettings
 import com.example.data.model.Category
@@ -344,6 +345,10 @@ class LocalStorageRepository(private val context: Context) {
 
     suspend fun setThemeDark(isDark: Boolean) {
         updateSettings { it.copy(isDarkTheme = isDark) }
+    }
+
+    suspend fun setColorTheme(colorTheme: AppColorTheme) {
+        updateSettings { it.copy(colorTheme = colorTheme) }
     }
 
     suspend fun setLanguage(language: AppLanguage) {

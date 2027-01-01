@@ -22,7 +22,29 @@ enum class SongSortOption(val labelAr: String, val labelEn: String) {
     DEFAULT("الترتيب الافتراضي", "Default"),
     MOST_PLAYED("الأكثر تشغيلاً", "Most Played"),
     NEWEST("الأحدث", "Newest"),
-    ALPHABETICAL("أبجدياً", "A-Z"),
+    ALPHABETICAL("الاسم", "Name"),
+}
+
+enum class SongMediaType(val rawValue: String) {
+    YOUTUBE("youtube"),
+    AUDIO("audio");
+
+    companion object {
+        fun fromRaw(raw: String?): SongMediaType =
+            if (raw?.trim()?.equals("audio", ignoreCase = true) == true) AUDIO else YOUTUBE
+    }
+}
+
+enum class AppColorTheme(
+    val labelAr: String,
+    val labelEn: String,
+    val primaryHex: String,
+    val accentHex: String,
+) {
+    ROYAL("كحلي ملكي", "Royal Indigo", "#1B1458", "#FFC93C"),
+    EMERALD("زمردي هادئ", "Emerald Teal", "#0D3B3E", "#3DD6D0"),
+    PLUM("أرجواني دافئ", "Sunset Plum", "#341948", "#FF5D8F"),
+    OCEAN("سماء المحيط", "Ocean Sky", "#0E2954", "#9B7BFF"),
 }
 
 enum class RepeatMode {
@@ -126,7 +148,7 @@ data class Song(
     val id: String,
     val categoryId: String? = null,
     val title: String,
-    val youtubeId: String,
+    val youtubeId: String = "",
     val thumbnailUrl: String? = null,
     val keywords: String? = null,
     val sourcePermission: String? = null,
@@ -137,13 +159,20 @@ data class Song(
     val createdAt: String? = null,
     val playCount: Int = 0,
     val localDurationSeconds: Int = 135,
+    val mediaType: SongMediaType = SongMediaType.YOUTUBE,
+    val audioUrl: String? = null,
+    val audioStoragePath: String? = null,
+    val lyrics: String? = null,
 ) {
+    val isAudioFile: Boolean
+        get() = mediaType == SongMediaType.AUDIO
+
     val youtubeUrl: String
-        get() = "https://www.youtube.com/watch?v=$youtubeId"
+        get() = if (youtubeId.isNotBlank()) "https://www.youtube.com/watch?v=$youtubeId" else audioUrl.orEmpty()
 
     val effectiveThumbnailUrl: String
         get() = thumbnailUrl?.takeIf { it.isNotBlank() }
-            ?: "https://i.ytimg.com/vi/$youtubeId/hqdefault.jpg"
+            ?: if (youtubeId.isNotBlank()) "https://i.ytimg.com/vi/$youtubeId/hqdefault.jpg" else ""
 
     val keywordsList: List<String>
         get() = keywords.orEmpty()
@@ -171,6 +200,14 @@ data class ReportItem(
 )
 
 @Immutable
+data class SuggestionItem(
+    val id: String,
+    val title: String,
+    val notes: String = "",
+    val createdAt: String? = null,
+)
+
+@Immutable
 data class AdminSession(
     val accessToken: String,
     val userId: String,
@@ -188,6 +225,7 @@ data class UserPlaylist(
 @Immutable
 data class AppSettings(
     val isDarkTheme: Boolean = true,
+    val colorTheme: AppColorTheme = AppColorTheme.ROYAL,
     val language: AppLanguage = AppLanguage.AR,
     val fontScaleLevel: FontScaleLevel = FontScaleLevel.MEDIUM,
     val dailyLimitMinutes: Int = 0, // 0 means unlimited

@@ -1,8 +1,11 @@
 package com.example.ui.screens
 
+import android.app.Activity
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -11,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,11 +32,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesomeMotion
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
@@ -42,6 +50,8 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -53,6 +63,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -60,16 +71,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import coil.compose.AsyncImage
 import com.example.data.model.AppLanguage
 import com.example.data.model.RepeatMode
 import com.example.data.model.Song
@@ -114,6 +136,10 @@ fun PlayerScreen(
     onShareSong: (Song) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     bottomContentPadding: PaddingValues,
+    isDownloaded: Boolean = false,
+    downloadProgress: Float? = null,
+    onSetPlaybackSpeed: (Float) -> Unit = {},
+    onToggleDownloadAudio: (Song) -> Unit = {},
 ) {
     val colors = LocalAppColors.current
     val strings = LocalAppStrings.current
@@ -121,6 +147,7 @@ fun PlayerScreen(
 
     var showSleepTimerDialog by remember { mutableStateOf(false) }
     var showReportDialog by remember { mutableStateOf(false) }
+    var showLyricsDialog by remember { mutableStateOf(false) }
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragValue by remember { mutableFloatStateOf(0f) }
 
@@ -176,16 +203,26 @@ fun PlayerScreen(
                 text = strings.playerTitle,
                 style = MaterialTheme.typography.headlineMedium,
                 color = if (colors.isDark) colors.yellow else NavyDeep,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp),
             )
-            IconButton(
-                onClick = { onSetFullscreen(true) },
-                modifier = Modifier.testTag("player_fullscreen_top_btn"),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Fullscreen,
-                    contentDescription = strings.fullscreen,
-                    tint = colors.textSecondary,
-                )
+            if (!song.isAudioFile) {
+                IconButton(
+                    onClick = { onSetFullscreen(true) },
+                    modifier = Modifier.testTag("player_fullscreen_top_btn"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Fullscreen,
+                        contentDescription = strings.fullscreen,
+                        tint = colors.textSecondary,
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.width(48.dp))
             }
         }
     }
@@ -197,7 +234,93 @@ fun PlayerScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (!playerState.isFullscreen) {
+            if (song.isAudioFile) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f),
+                    shape = RoundedCornerShape(22.dp),
+                    color = colors.cardBackground,
+                    border = BorderStroke(1.5.dp, colors.purple.copy(alpha = 0.55f)),
+                    shadowElevation = 8.dp,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(
+                                        colors.purple.copy(alpha = 0.35f),
+                                        colors.cardElevated,
+                                        colors.turquoise.copy(alpha = 0.22f),
+                                    ),
+                                ),
+                            ),
+                    ) {
+                        if (song.effectiveThumbnailUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = song.effectiveThumbnailUrl,
+                                contentDescription = song.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .alpha(0.24f),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = colors.purple,
+                            ) {
+                                Text(
+                                    text = "${strings.audioBadge} • ${strings.backgroundPlaybackBadge}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                            if (isDownloaded) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = colors.turquoise,
+                                ) {
+                                    Text(
+                                        text = strings.downloadedOffline,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NavyDeep,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(86.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (playerState.isPlaying) colors.yellow else colors.turquoise,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = strings.audioBadge,
+                                tint = NavyDeep,
+                                modifier = Modifier.size(46.dp),
+                            )
+                        }
+                    }
+                }
+            } else if (!playerState.isFullscreen) {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -215,6 +338,7 @@ fun PlayerScreen(
                             targetPlayingState = playerState.targetPlayingState,
                             seekCommandId = playerState.seekCommandId,
                             pendingSeekSeconds = playerState.pendingSeekSeconds,
+                            volumeFraction = playerState.volumeFraction,
                             onStateChanged = onYouTubeStateChanged,
                             onEnded = onYouTubeEnded,
                             onError = onYouTubeError,
@@ -256,6 +380,9 @@ fun PlayerScreen(
                 Text(
                     text = buildString {
                         append(strings.noMusic)
+                        if (song.isAudioFile) {
+                            append(" • ${strings.audioBadge}")
+                        }
                         if (!categoryName.isNullOrBlank()) append(" • $categoryName")
                     },
                     style = MaterialTheme.typography.titleSmall,
@@ -334,11 +461,12 @@ fun PlayerScreen(
             // Primary Transport Controls
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
+                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
                     modifier = Modifier
+                        .weight(1f, fill = false)
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .clickable(onClick = onPrevious)
@@ -347,22 +475,22 @@ fun PlayerScreen(
                     color = colors.cardBackground,
                 ) {
                     Box(
-                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 14.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = strings.previous,
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.width(18.dp))
-
                 Box(
                     modifier = Modifier
-                        .size(74.dp)
+                        .size(72.dp)
                         .clip(CircleShape)
                         .background(colors.yellow)
                         .clickable(onClick = onTogglePlayPause)
@@ -373,14 +501,13 @@ fun PlayerScreen(
                         imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (playerState.isPlaying) "Pause" else "Play",
                         tint = NavyDeep,
-                        modifier = Modifier.size(38.dp),
+                        modifier = Modifier.size(36.dp),
                     )
                 }
 
-                Spacer(modifier = Modifier.width(18.dp))
-
                 Surface(
                     modifier = Modifier
+                        .weight(1f, fill = false)
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .clickable(onClick = onNext)
@@ -389,14 +516,63 @@ fun PlayerScreen(
                     color = colors.cardBackground,
                 ) {
                     Box(
-                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 14.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = strings.next,
                             style = MaterialTheme.typography.titleMedium,
                             color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                }
+            }
+
+            // Playback Speed Selector (Audio Nasheeds Only)
+            if (song.isAudioFile) {
+                val speedOptions = listOf(0.75f, 1.0f, 1.25f, 1.5f)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.cardBackground,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "${strings.playbackSpeed}:",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.textSecondary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        speedOptions.forEach { spd ->
+                            val selected = kotlin.math.abs(playerState.playbackSpeed - spd) < 0.01f
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSetPlaybackSpeed(spd) },
+                                label = {
+                                    Text(
+                                        text = "${spd}x",
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = colors.yellow,
+                                    selectedLabelColor = NavyDeep,
+                                    containerColor = colors.cardElevated,
+                                    labelColor = colors.textPrimary,
+                                ),
+                                border = null,
+                                modifier = Modifier.testTag("player_speed_$spd"),
+                            )
+                        }
                     }
                 }
             }
@@ -456,7 +632,7 @@ fun PlayerScreen(
                 )
             }
 
-            // Row 2 Action Pills: Shuffle, Fullscreen, Share, Report
+            // Row 2 Action Pills: Shuffle, Fullscreen / Offline Download, Share, Report
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -471,16 +647,38 @@ fun PlayerScreen(
                         .weight(1f)
                         .testTag("player_shuffle_btn"),
                 )
-                PlayerActionTile(
-                    label = strings.fullscreen,
-                    icon = Icons.Rounded.Fullscreen,
-                    isActive = false,
-                    activeColor = colors.turquoise,
-                    onClick = { onSetFullscreen(true) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("player_fullscreen_btn"),
-                )
+                if (song.isAudioFile) {
+                    val dlLabel = when {
+                        downloadProgress != null -> "${(downloadProgress * 100).toInt()}%"
+                        isDownloaded -> strings.downloadedOffline
+                        else -> strings.downloadOffline
+                    }
+                    PlayerActionTile(
+                        label = dlLabel,
+                        icon = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                        isActive = isDownloaded || downloadProgress != null,
+                        activeColor = colors.turquoise,
+                        onClick = {
+                            if (downloadProgress == null) {
+                                onToggleDownloadAudio(song)
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("player_download_audio_btn"),
+                    )
+                } else {
+                    PlayerActionTile(
+                        label = strings.fullscreen,
+                        icon = Icons.Rounded.Fullscreen,
+                        isActive = false,
+                        activeColor = colors.turquoise,
+                        onClick = { onSetFullscreen(true) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("player_fullscreen_btn"),
+                    )
+                }
                 PlayerActionTile(
                     label = strings.share,
                     icon = Icons.Rounded.Share,
@@ -501,6 +699,43 @@ fun PlayerScreen(
                         .weight(1f)
                         .testTag("player_report_btn"),
                 )
+            }
+
+            // Lyrics Button (when lyrics are present)
+            if (!song.lyrics.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { showLyricsDialog = true }
+                        .testTag("player_lyrics_btn"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.cardBackground,
+                    border = BorderStroke(1.dp, colors.yellow.copy(alpha = 0.45f)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MenuBook,
+                            contentDescription = strings.lyricsTitle,
+                            tint = colors.yellow,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = strings.lyricsTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.yellow,
+                        )
+                    }
+                }
             }
 
             // Up Next Card
@@ -570,37 +805,42 @@ fun PlayerScreen(
             .fillMaxSize()
             .background(colors.navyBackground),
     ) {
-        val isTabletWide = maxWidth >= 700.dp
-        if (isTabletWide) {
+        val useTwoPaneLayout = maxWidth >= 700.dp || (maxWidth > maxHeight && maxWidth >= 520.dp)
+        if (useTwoPaneLayout) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .widthIn(max = 1140.dp)
                     .align(Alignment.TopCenter)
                     .padding(
-                        start = 20.dp,
-                        end = 20.dp,
-                        top = 10.dp,
-                        bottom = bottomContentPadding.calculateBottomPadding() + 14.dp,
+                        start = 18.dp,
+                        end = 18.dp,
+                        top = 6.dp,
                     ),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 PlayerHeader()
                 Row(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
                     Column(
                         modifier = Modifier
-                            .weight(1.1f)
-                            .verticalScroll(rememberScrollState()),
+                            .weight(1.05f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = bottomContentPadding.calculateBottomPadding() + 20.dp),
                     ) {
                         PlayerVideoAndMeta()
                     }
                     Column(
                         modifier = Modifier
-                            .weight(0.9f)
-                            .verticalScroll(rememberScrollState()),
+                            .weight(0.95f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = bottomContentPadding.calculateBottomPadding() + 20.dp),
                     ) {
                         PlayerControlsAndQueue()
                     }
@@ -614,8 +854,8 @@ fun PlayerScreen(
                     .padding(
                         start = 18.dp,
                         end = 18.dp,
-                        top = 10.dp,
-                        bottom = bottomContentPadding.calculateBottomPadding() + 18.dp,
+                        top = 8.dp,
+                        bottom = bottomContentPadding.calculateBottomPadding() + 24.dp,
                     ),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -627,17 +867,44 @@ fun PlayerScreen(
         }
     }
 
-    // Fullscreen Overlay Dialog
-    if (playerState.isFullscreen) {
+    // Fullscreen Overlay Dialog (YouTube Video Only)
+    if (playerState.isFullscreen && !song.isAudioFile) {
         Dialog(
             onDismissRequest = { onSetFullscreen(false) },
-            properties = DialogProperties(usePlatformDefaultWidth = false),
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
         ) {
+            val dialogView = LocalView.current
+            val context = LocalContext.current
+            val isDark = colors.isDark
+            val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
+            val activityWindow = (context as? Activity)?.window
+
+            DisposableEffect(dialogWindow, activityWindow, isDark) {
+                val windows = listOfNotNull(activityWindow, dialogWindow).distinct()
+                windows.forEach { w ->
+                    WindowCompat.setDecorFitsSystemWindows(w, false)
+                    val controller = WindowCompat.getInsetsController(w, dialogView)
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                }
+                onDispose {
+                    activityWindow?.let { w ->
+                        val controller = WindowCompat.getInsetsController(w, w.decorView)
+                        controller.show(WindowInsetsCompat.Type.systemBars())
+                        controller.isAppearanceLightStatusBars = !isDark
+                        controller.isAppearanceLightNavigationBars = !isDark
+                    }
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black)
-                    .safeDrawingPadding(),
+                    .background(Color.Black),
             ) {
                 YouTubePlayerWebView(
                     videoId = song.youtubeId,
@@ -647,6 +914,7 @@ fun PlayerScreen(
                     targetPlayingState = playerState.targetPlayingState,
                     seekCommandId = playerState.seekCommandId,
                     pendingSeekSeconds = playerState.pendingSeekSeconds,
+                    volumeFraction = playerState.volumeFraction,
                     onStateChanged = onYouTubeStateChanged,
                     onEnded = onYouTubeEnded,
                     onError = onYouTubeError,
@@ -658,6 +926,7 @@ fun PlayerScreen(
                     onClick = { onSetFullscreen(false) },
                     modifier = Modifier
                         .align(Alignment.TopEnd)
+                        .safeDrawingPadding()
                         .padding(12.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.6f))
@@ -673,6 +942,39 @@ fun PlayerScreen(
         }
     }
 
+    // Lyrics Dialog
+    if (showLyricsDialog && !song.lyrics.isNullOrBlank()) {
+        AlertDialog(
+            onDismissRequest = { showLyricsDialog = false },
+            containerColor = colors.cardBackground,
+            title = {
+                Text(
+                    text = "${strings.lyricsTitle} • ${song.title}",
+                    color = colors.yellow,
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = song.lyrics,
+                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 28.sp),
+                        color = colors.textPrimary,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLyricsDialog = false }) {
+                    Text(strings.close, color = colors.yellow, fontWeight = FontWeight.Bold)
+                }
+            },
+        )
+    }
+
     // Sleep Timer Dialog
     if (showSleepTimerDialog) {
         val options = listOf(10, 20, 30, 45, 60)
@@ -681,7 +983,12 @@ fun PlayerScreen(
             containerColor = colors.cardBackground,
             title = { Text(strings.sleepTimer, color = colors.yellow) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(
                         text = if (strings.language == AppLanguage.AR) {
                             "يتوقف التشغيل تلقائياً بعد انتهاء المدة:"
@@ -691,6 +998,18 @@ fun PlayerScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textSecondary,
                     )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.purple.copy(alpha = 0.16f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = strings.sleepFadeNote,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.purple,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
                     options.forEach { mins ->
                         Surface(
                             modifier = Modifier
@@ -766,7 +1085,12 @@ fun PlayerScreen(
             containerColor = colors.cardBackground,
             title = { Text(strings.report, color = colors.pink) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(
                         text = song.title,
                         style = MaterialTheme.typography.titleSmall,
@@ -845,7 +1169,7 @@ private fun PlayerActionTile(
     val colors = LocalAppColors.current
     Surface(
         modifier = modifier
-            .heightIn(min = 56.dp)
+            .heightIn(min = 60.dp)
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(16.dp),
@@ -870,7 +1194,8 @@ private fun PlayerActionTile(
                 style = MaterialTheme.typography.labelSmall,
                 color = if (isActive) activeColor else colors.textPrimary,
                 fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
