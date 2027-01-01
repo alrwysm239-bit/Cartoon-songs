@@ -174,7 +174,7 @@ fun AdminScreen(
     getSavedGeminiModelId: () -> String = { com.example.data.network.GeminiLyricsHelper.DEFAULT_MODEL_ID },
     onSaveGeminiModelId: (String) -> Unit = {},
     onResetGeminiModelId: () -> Unit = {},
-    onExtractLyricsWithGemini: (String, ByteArray?, String?, String?, String) -> Unit = { _, _, _, _, _ -> },
+    onExtractLyricsWithGemini: (String, ByteArray?, String?, String?, String, com.example.data.model.LyricsLanguage) -> Unit = { _, _, _, _, _, _ -> },
     onClearExtractedLyrics: () -> Unit = {},
     onRefreshAdmin: () -> Unit = {},
     onMoveCategory: (String, Int) -> Unit = { _, _ -> },
@@ -187,7 +187,7 @@ fun AdminScreen(
     onGenerateCoverForBulkItem: suspend (String) -> Result<String> = {
         Result.failure(IllegalStateException("غير مهيأ"))
     },
-    onExtractLyricsForBulkItem: suspend (BulkMp3Item) -> Result<String> = {
+    onExtractLyricsForBulkItem: suspend (BulkMp3Item, com.example.data.model.LyricsLanguage) -> Result<String> = { _, _ ->
         Result.failure(IllegalStateException("غير مهيأ"))
     },
 ) {
@@ -2406,7 +2406,7 @@ private fun SongEditorDialog(
     onClearGeminiApiKey: () -> Unit,
     onSaveGeminiModelId: (String) -> Unit,
     onResetGeminiModelId: () -> Unit,
-    onExtractLyrics: (String, ByteArray?, String?, String?, String) -> Unit,
+    onExtractLyrics: (String, ByteArray?, String?, String?, String, com.example.data.model.LyricsLanguage) -> Unit,
     onDismiss: () -> Unit,
     onSave: (Song) -> Unit,
 ) {
@@ -2911,8 +2911,8 @@ private fun SongEditorDialog(
                     onClearGeminiApiKey = onClearGeminiApiKey,
                     onSaveGeminiModelId = onSaveGeminiModelId,
                     onResetGeminiModelId = onResetGeminiModelId,
-                    onExtractLyrics = { apiKey, url, modelId ->
-                        onExtractLyrics(apiKey, pickedAudioBytes, pickedAudioMime, url.ifBlank { null }, modelId)
+                    onExtractLyrics = { apiKey, url, modelId, language ->
+                        onExtractLyrics(apiKey, pickedAudioBytes, pickedAudioMime, url.ifBlank { null }, modelId, language)
                     },
                 )
 

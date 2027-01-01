@@ -77,6 +77,7 @@ import com.example.data.local.AudioMetadataHelper
 import com.example.data.model.AppLanguage
 import com.example.data.model.BulkMp3Item
 import com.example.data.model.Category
+import com.example.data.model.LyricsLanguage
 import com.example.data.model.SoundCloudTrackPreview
 import com.example.data.model.formatDuration
 import com.example.data.network.SoundCloudPlaylistHelper
@@ -539,7 +540,7 @@ fun BulkMp3UploadDialog(
     onGenerateCoverForItem: suspend (String) -> Result<String> = {
         Result.failure(IllegalStateException("غير مهيأ"))
     },
-    onExtractLyricsForItem: suspend (BulkMp3Item) -> Result<String> = {
+    onExtractLyricsForItem: suspend (BulkMp3Item, LyricsLanguage) -> Result<String> = { _, _ ->
         Result.failure(IllegalStateException("غير مهيأ"))
     },
     onUploadAll: (
@@ -566,6 +567,7 @@ fun BulkMp3UploadDialog(
     var selectedCategoryId by remember(categories) { mutableStateOf(categories.firstOrNull()?.id) }
     var sourcePermission by remember { mutableStateOf("") }
     var geminiModelInput by remember(adminState.geminiModelId) { mutableStateOf(adminState.geminiModelId) }
+    var selectedLyricsLanguage by remember { mutableStateOf(LyricsLanguage.BOTH) }
     var publishNow by remember { mutableStateOf(false) }
     var confirmedNoMusic by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
@@ -791,6 +793,38 @@ fun BulkMp3UploadDialog(
                             Text("حفظ")
                         }
                     }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        LyricsLanguage.entries.forEach { lang ->
+                            val selected = selectedLyricsLanguage == lang
+                            FilterChip(
+                                selected = selected,
+                                onClick = { selectedLyricsLanguage = lang },
+                                enabled = !isBusy,
+                                label = {
+                                    Text(
+                                        text = lang.labelAr,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1,
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = colors.yellow,
+                                    selectedLabelColor = NavyDeep,
+                                    containerColor = colors.cardElevated,
+                                    labelColor = colors.textSecondary,
+                                ),
+                                border = null,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("bulk_lyrics_lang_${lang.name}"),
+                            )
+                        }
+                    }
                 }
 
                 // Optional direct publish check (strictly requires no-music confirmation)
@@ -975,7 +1009,7 @@ fun BulkMp3UploadDialog(
                                                     extractingItemId = item.id
                                                     itemErrors = itemErrors - item.id
                                                     scope.launch {
-                                                        val res = onExtractLyricsForItem(item)
+                                                        val res = onExtractLyricsForItem(item, selectedLyricsLanguage)
                                                         if (res.isSuccess) {
                                                             val extractedText = res.getOrThrow()
                                                             selectedItems = selectedItems.map {
@@ -1025,8 +1059,11 @@ fun BulkMp3UploadDialog(
                                             }
                                         },
                                         label = { Text("كلمات النشيد (اختياري — يدعم توقيت [mm:ss])") },
+                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                            textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+                                        ),
                                         minLines = 2,
-                                        maxLines = 5,
+                                        maxLines = Int.MAX_VALUE,
                                         enabled = !isBusy,
                                         modifier = Modifier.fillMaxWidth(),
                                     )

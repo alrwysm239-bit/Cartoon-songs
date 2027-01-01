@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -50,9 +52,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.LyricLine
+import com.example.data.model.LyricsLanguage
 import com.example.data.model.SongMediaType
 import com.example.data.model.SyncedLyricsHelper
 import com.example.data.network.GeminiLyricsHelper
@@ -83,12 +88,13 @@ fun LyricsEditorSection(
     onClearGeminiApiKey: () -> Unit,
     onSaveGeminiModelId: (String) -> Unit = {},
     onResetGeminiModelId: () -> Unit = {},
-    onExtractLyrics: (apiKey: String, audioUrl: String, modelId: String) -> Unit,
+    onExtractLyrics: (apiKey: String, audioUrl: String, modelId: String, language: LyricsLanguage) -> Unit,
 ) {
     val colors = LocalAppColors.current
     var editorMode by remember { mutableIntStateOf(if (SyncedLyricsHelper.hasSyncedTimestamps(lyricLines)) 1 else 0) }
     var geminiKeyInput by remember { mutableStateOf(initialSavedGeminiApiKey) }
     var geminiModelInput by remember(initialSavedGeminiModelId) { mutableStateOf(initialSavedGeminiModelId) }
+    var selectedLanguage by remember { mutableStateOf(LyricsLanguage.BOTH) }
     var showGeminiKey by remember { mutableStateOf(false) }
 
     Surface(
@@ -236,9 +242,47 @@ fun LyricsEditorSection(
                             }
                         }
 
+                        Text(
+                            text = "لغة النشيد للاستخراج:",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            LyricsLanguage.entries.forEach { lang ->
+                                val selected = selectedLanguage == lang
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { selectedLanguage = lang },
+                                    label = {
+                                        Text(
+                                            text = lang.labelAr,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                            maxLines = 1,
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colors.yellow,
+                                        selectedLabelColor = NavyDeep,
+                                        containerColor = colors.cardBackground,
+                                        labelColor = colors.textSecondary,
+                                    ),
+                                    border = null,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("lyrics_lang_${lang.name}"),
+                                )
+                            }
+                        }
+
                         Button(
                             onClick = {
-                                onExtractLyrics(geminiKeyInput, audioUrl, geminiModelInput)
+                                onExtractLyrics(geminiKeyInput, audioUrl, geminiModelInput, selectedLanguage)
                             },
                             enabled = !adminState.isExtractingLyrics &&
                                 (hasLocalAudioBytes || audioUrl.isNotBlank()) &&
@@ -359,8 +403,11 @@ fun LyricsEditorSection(
                         onLyricLinesChange(SyncedLyricsHelper.parseFromText(next))
                     },
                     label = { Text("كلمات النشيد (يدعم صيغة [00:05] السطر)") },
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        textDirection = TextDirection.Content,
+                    ),
                     minLines = 4,
-                    maxLines = 10,
+                    maxLines = Int.MAX_VALUE,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("editor_lyrics_input"),
@@ -571,13 +618,18 @@ private fun LyricLineSyncRow(
                 }
             }
 
+            val isRtlLine = SyncedLyricsHelper.detectLineIsRtl(line.text)
             OutlinedTextField(
                 value = line.text,
                 onValueChange = { onUpdate(line.copy(text = it)) },
                 placeholder = { Text("اكتب سطر النشيد...") },
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    textDirection = if (isRtlLine) TextDirection.Rtl else TextDirection.Ltr,
+                    textAlign = if (isRtlLine) TextAlign.Right else TextAlign.Left,
+                ),
                 singleLine = false,
                 minLines = 1,
-                maxLines = 3,
+                maxLines = Int.MAX_VALUE,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("lyric_line_text_$index"),

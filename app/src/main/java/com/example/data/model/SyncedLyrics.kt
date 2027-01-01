@@ -5,6 +5,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+enum class LyricsLanguage(val labelAr: String, val labelEn: String) {
+    BOTH("اللغتان", "Both"),
+    ARABIC("عربي", "Arabic"),
+    ENGLISH("إنجليزي", "English"),
+}
+
 @Immutable
 data class LyricLine(
     val id: String = UUID.randomUUID().toString(),
@@ -177,5 +183,24 @@ object SyncedLyricsHelper {
         return cleaned.mapIndexed { idx, line ->
             line.copy(timestampMs = startOffsetSeconds * 1000L + idx * stepMs)
         }
+    }
+
+    /**
+     * Detects whether a single lyric line should render RTL (Arabic) or LTR (English/Latin).
+     */
+    fun detectLineIsRtl(text: String): Boolean {
+        var arabicCount = 0
+        var latinCount = 0
+        for (ch in text) {
+            when {
+                ch in '\u0600'..'\u06FF' ||
+                    ch in '\u0750'..'\u077F' ||
+                    ch in '\u08A0'..'\u08FF' ||
+                    ch in '\uFB50'..'\uFDFF' ||
+                    ch in '\uFE70'..'\uFEFF' -> arabicCount++
+                ch in 'A'..'Z' || ch in 'a'..'z' -> latinCount++
+            }
+        }
+        return if (arabicCount == 0 && latinCount == 0) true else arabicCount >= latinCount
     }
 }

@@ -29,6 +29,7 @@ import com.example.data.model.Category
 import com.example.data.model.DailyWatchEntry
 import com.example.data.model.FontScaleLevel
 import com.example.data.model.KidProfile
+import com.example.data.model.LyricsLanguage
 import com.example.data.model.QuizProgress
 import com.example.data.model.RepeatMode
 import com.example.data.model.ReportItem
@@ -1470,6 +1471,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         audioMimeType: String?,
         audioUrl: String?,
         modelIdInput: String = secureKeyStore.loadGeminiModelId(),
+        language: LyricsLanguage = LyricsLanguage.BOTH,
     ) {
         viewModelScope.launch {
             val keyToUse = apiKeyInput.trim().ifBlank { secureKeyStore.loadGeminiApiKey() }
@@ -1499,6 +1501,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 audioMimeType = audioMimeType,
                 audioUrl = audioUrl,
                 modelId = modelToUse,
+                language = language,
             )
             if (result.isSuccess) {
                 val extracted = result.getOrThrow()
@@ -1886,7 +1889,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun extractLyricsForBulkItem(item: BulkMp3Item): Result<String> {
+    suspend fun extractLyricsForBulkItem(
+        item: BulkMp3Item,
+        language: LyricsLanguage = LyricsLanguage.BOTH,
+    ): Result<String> {
         val key = secureKeyStore.loadGeminiApiKey()
         if (key.isBlank()) {
             return Result.failure(
@@ -1903,6 +1909,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             audioMimeType = item.mimeType,
             audioUrl = null,
             modelId = secureKeyStore.loadGeminiModelId(),
+            language = language,
         )
         return extracted.map { it.rawLrcText }
     }

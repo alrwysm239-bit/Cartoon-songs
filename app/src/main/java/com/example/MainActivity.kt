@@ -676,8 +676,8 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 onGenerateCoverForBulkItem = { songTitle ->
                                     viewModel.generateCoverForBulkItem(songTitle)
                                 },
-                                onExtractLyricsForBulkItem = { item ->
-                                    viewModel.extractLyricsForBulkItem(item)
+                                onExtractLyricsForBulkItem = { item, language ->
+                                    viewModel.extractLyricsForBulkItem(item, language)
                                 },
                                 onSaveSong = { song, isNew, onDone ->
                                     viewModel.saveSongAdmin(song, isNew, onDone)
@@ -727,8 +727,8 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 getSavedGeminiModelId = { viewModel.getSavedGeminiModelId() },
                                 onSaveGeminiModelId = { viewModel.saveGeminiModelId(it) },
                                 onResetGeminiModelId = { viewModel.resetGeminiModelId() },
-                                onExtractLyricsWithGemini = { key, bytes, mime, url, modelId ->
-                                    viewModel.extractLyricsWithGemini(key, bytes, mime, url, modelId)
+                                onExtractLyricsWithGemini = { key, bytes, mime, url, modelId, language ->
+                                    viewModel.extractLyricsWithGemini(key, bytes, mime, url, modelId, language)
                                 },
                                 onClearExtractedLyrics = { viewModel.clearExtractedLyricsState() },
                                 onRefreshAdmin = { viewModel.refreshAdminDashboard() },

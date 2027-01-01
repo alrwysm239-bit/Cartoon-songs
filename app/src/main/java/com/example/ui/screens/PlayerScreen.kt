@@ -1603,6 +1603,7 @@ private fun InlineLyricsPanel(
             lyricLines.forEachIndexed { idx, line ->
                 val isActive = idx == activeIndex
                 val timeMs = line.timestampMs
+                val isRtl = SyncedLyricsHelper.detectLineIsRtl(line.text)
                 val baseFontSize = if (largeMode) {
                     if (isActive) 23.sp else 20.sp
                 } else {
@@ -1624,7 +1625,7 @@ private fun InlineLyricsPanel(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 10.dp, vertical = if (largeMode) 6.dp else 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (timeMs != null) {
@@ -1633,6 +1634,7 @@ private fun InlineLyricsPanel(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (isActive) colors.yellow else colors.textSecondary.copy(alpha = 0.7f),
                                 fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                modifier = Modifier.padding(top = 4.dp),
                             )
                         }
                         Text(
@@ -1641,9 +1643,19 @@ private fun InlineLyricsPanel(
                                 fontSize = baseFontSize,
                                 lineHeight = baseLineHeight,
                                 fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                textDirection = if (isRtl) {
+                                    androidx.compose.ui.text.style.TextDirection.Rtl
+                                } else {
+                                    androidx.compose.ui.text.style.TextDirection.Ltr
+                                },
                             ),
                             color = if (isActive) colors.yellow else colors.textPrimary,
-                            textAlign = if (timeMs != null) TextAlign.Start else TextAlign.Center,
+                            textAlign = when {
+                                timeMs == null -> TextAlign.Center
+                                isRtl -> TextAlign.Right
+                                else -> TextAlign.Left
+                            },
+                            maxLines = Int.MAX_VALUE,
                             softWrap = true,
                             modifier = Modifier.weight(1f),
                         )

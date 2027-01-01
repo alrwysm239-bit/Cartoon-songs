@@ -2,6 +2,7 @@ package com.example.data.network
 
 import android.util.Base64
 import com.example.data.model.LyricLine
+import com.example.data.model.LyricsLanguage
 import com.example.data.model.SyncedLyricsHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -48,15 +49,27 @@ object GeminiLyricsHelper {
         .readTimeout(120, TimeUnit.SECONDS)
         .build()
 
-    private const val TRANSCRIPTION_PROMPT =
-        "استمع لهذا الملف الصوتي (نشيد أطفال بدون موسيقى) واستخرج كلماته بدقة سطراً بسطر مع توقيت كل سطر.\n" +
-            "المتطلبات الصارمة:\n" +
-            "1) أخرج الكلمات فقط بصيغة LRC بهذا الشكل الدقيق:\n" +
+    private fun buildTranscriptionPrompt(language: LyricsLanguage): String {
+        val languageInstruction = when (language) {
+            LyricsLanguage.BOTH ->
+                "النشيد ثنائي اللغة (عربي وإنجليزي): اكتب كل مقطع عربي بالحروف العربية فقط، وكل مقطع إنجليزي بالحروف الإنجليزية فقط، تماماً كما يُنشد."
+            LyricsLanguage.ARABIC ->
+                "لغة النشيد: العربية. اكتب كل ما يُنشد بالحروف العربية فقط دون ترجمة أو كتابة بحروف لاتينية."
+            LyricsLanguage.ENGLISH ->
+                "لغة النشيد: الإنجليزية. اكتب كل ما يُنشد بالحروف الإنجليزية فقط (وإن وُجدت كلمات أو عبارات عربية تُنشد بالعربية فاكتبها بالحروف العربية الأصلية دون ترجمة)."
+        }
+
+        return "استمع لهذا الملف الصوتي (نشيد أطفال بدون موسيقى) من البداية إلى النهاية واكتب كل ما يُنشد حرفياً بدقة.\n" +
+            "$languageInstruction\n" +
+            "القواعد الصارمة:\n" +
+            "1) اكتب كل سطر بلغته وخطه الأصلي: العربي بالحروف العربية والإنجليزي بالحروف الإنجليزية.\n" +
+            "2) ممنوع الترجمة أو إعادة الصياغة أو كتابة العربي بحروف لاتينية (Franco/Arabizi) أو كتابة الإنجليزي بحروف عربية.\n" +
+            "3) ممنوع حذف أو اختصار أي مقطع أو كلمة أو تكرار؛ اكتب جميع التكرارات والجمل كما تُنشد وبنفس ترتيب الإنشاد الفعلي.\n" +
+            "4) أضف توقيت بداية كل سطر بصيغة [mm:ss] بأرقام إنجليزية، مثل:\n" +
             "[00:05] سطر النشيد الأول\n" +
-            "[00:11] سطر النشيد الثاني\n" +
-            "2) استخدم الأرقام الإنجليزية داخل الأقواس [mm:ss].\n" +
-            "3) لا تضف أي مقدمة أو شرح أو تعليق خارج أسطر الكلمات.\n" +
-            "4) إذا كان النشيد بالإنجليزية أو لغة أخرى فاكتبه بلغته الأصلية."
+            "[00:12] First English lyric line\n" +
+            "5) أخرج أسطر الكلمات الموقّتة فقط دون أي مقدمة أو شرح أو تعليق أو علامات Markdown."
+    }
 
     fun normalizeModelId(raw: String?): String {
         val cleaned = raw
@@ -73,6 +86,7 @@ object GeminiLyricsHelper {
         audioMimeType: String?,
         audioUrl: String?,
         modelId: String = DEFAULT_MODEL_ID,
+        language: LyricsLanguage = LyricsLanguage.BOTH,
     ): Result<ExtractedLyricsResult> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isBlank()) {
@@ -134,12 +148,14 @@ object GeminiLyricsHelper {
                         "parts",
                         JSONArray()
                             .put(audioPart)
-                            .put(JSONObject().put("text", TRANSCRIPTION_PROMPT)),
+                            .put(JSONObject().put("text", buildTranscriptionPrompt(language))),
                     ),
                 ),
             ).put(
                 "generationConfig",
-                JSONObject().put("temperature", 0.2),
+                JSONObject()
+                    .put("temperature", 0.1)
+                    .put("maxOutputTokens", 8192),
             )
 
             val encodedModel = URLEncoder.encode(resolvedModel, "UTF-8")
