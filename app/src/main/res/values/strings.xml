@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">أناشيد الكرتون</string>
+    <string name="app_full_title">أناشيد الكرتون بدون موسيقى</string>
+    <string name="nav_home">الرئيسية</string>
+    <string name="nav_search">بحث</string>
+    <string name="nav_favorites">المفضلة</string>
+    <string name="nav_settings">الإعدادات</string>
+</resources>
