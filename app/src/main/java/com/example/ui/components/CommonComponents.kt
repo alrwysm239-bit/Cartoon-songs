@@ -7,6 +7,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.outlined.WatchLater
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Close
@@ -45,6 +48,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.WatchLater
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -373,17 +377,20 @@ fun KidProfileDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SongListCard(
     song: Song,
     badgeColor: Color,
     categoryName: String?,
     isFavorite: Boolean,
+    isInListenLater: Boolean = false,
     savedPositionSeconds: Float = 0f,
     isDownloaded: Boolean = false,
     downloadProgress: Float? = null,
     onPlay: () -> Unit,
     onToggleFavorite: (() -> Unit)? = null,
+    onToggleListenLater: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
     onToggleDownload: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -391,10 +398,16 @@ fun SongListCard(
     val colors = LocalAppColors.current
     val strings = LocalAppStrings.current
     val isNewSong = remember(song.createdAt) { song.isNewWithinDays(7) }
+    val hasActions = (song.isAudioFile && onToggleDownload != null) ||
+        onToggleListenLater != null ||
+        onAddToPlaylist != null ||
+        onToggleFavorite != null
+    val thumbUrl = song.effectiveThumbnailUrl
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 76.dp)
             .clip(RoundedCornerShape(20.dp))
             .clickable(onClick = onPlay)
             .testTag("song_card_${song.id}"),
@@ -402,163 +415,207 @@ fun SongListCard(
         color = colors.cardBackground,
         tonalElevation = 2.dp,
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = if (hasActions) 4.dp else 12.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(badgeColor),
-                contentAlignment = Alignment.Center,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
             ) {
+                // Thumbnail with fallback colored icon box
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(Color.White),
+                        .width(84.dp)
+                        .height(60.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(badgeColor.copy(alpha = 0.25f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = if (song.isAudioFile) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
-                        contentDescription = song.title,
-                        tint = NavyDeep,
-                        modifier = Modifier.size(18.dp),
-                    )
+                    if (thumbUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = thumbUrl,
+                            contentDescription = song.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(60.dp),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .background(Color.Black.copy(alpha = 0.2f)),
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .background(badgeColor),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.92f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (song.isAudioFile) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            tint = NavyDeep,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
-            }
 
-            Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(12.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
+                    // Full multi-line title with NO truncation
                     Text(
                         text = song.title,
                         style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        softWrap = true,
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    if (isNewSong) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = colors.pink,
-                        ) {
-                            Text(
-                                text = strings.newBadge,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (isNewSong) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = colors.pink,
+                            ) {
+                                Text(
+                                    text = strings.newBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
                         }
-                    }
-                    if (song.isAudioFile) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = colors.purple.copy(alpha = 0.25f),
-                        ) {
-                            Text(
-                                text = strings.audioBadge,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.purple,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                            )
+                        if (song.isAudioFile) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = colors.purple.copy(alpha = 0.25f),
+                            ) {
+                                Text(
+                                    text = strings.audioBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.purple,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
                         }
-                    }
-                }
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = formatLocalizedDigits(song.durationFormatted, strings.language),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
-                    )
-                    if (!categoryName.isNullOrBlank()) {
                         Text(
-                            text = "• $categoryName",
+                            text = formatLocalizedDigits(song.durationFormatted, strings.language),
                             style = MaterialTheme.typography.bodySmall,
-                            color = colors.turquoise,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            color = colors.textSecondary,
                         )
+                        if (!categoryName.isNullOrBlank()) {
+                            Text(
+                                text = "• $categoryName",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.turquoise,
+                            )
+                        }
                     }
-                }
-                if (savedPositionSeconds >= 3f) {
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "${strings.resumeLabel} ${formatLocalizedDigits(formatDuration(savedPositionSeconds.toInt()), strings.language)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.yellow,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-
-            if (song.isAudioFile && onToggleDownload != null) {
-                if (downloadProgress != null) {
-                    Box(
-                        modifier = Modifier.size(48.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator(
-                            progress = { downloadProgress },
-                            modifier = Modifier.size(22.dp),
-                            strokeWidth = 2.5.dp,
-                            color = colors.turquoise,
-                        )
-                    }
-                } else {
-                    IconButton(
-                        onClick = onToggleDownload,
-                        modifier = Modifier.testTag("download_audio_${song.id}"),
-                    ) {
-                        Icon(
-                            imageVector = if (isDownloaded) Icons.Rounded.CloudDone else Icons.Rounded.CloudDownload,
-                            contentDescription = if (isDownloaded) strings.downloadedOffline else strings.downloadOffline,
-                            tint = if (isDownloaded) colors.turquoise else colors.textSecondary,
-                            modifier = Modifier.size(22.dp),
+                    if (savedPositionSeconds >= 3f) {
+                        Text(
+                            text = "${strings.resumeLabel} ${formatLocalizedDigits(formatDuration(savedPositionSeconds.toInt()), strings.language)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.yellow,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 }
             }
 
-            if (onAddToPlaylist != null) {
-                IconButton(
-                    onClick = onAddToPlaylist,
-                    modifier = Modifier.testTag("add_playlist_${song.id}"),
+            if (hasActions) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                        contentDescription = strings.playlistsTab,
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-            }
+                    if (song.isAudioFile && onToggleDownload != null) {
+                        if (downloadProgress != null) {
+                            Box(
+                                modifier = Modifier.size(48.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(
+                                    progress = { downloadProgress },
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.5.dp,
+                                    color = colors.turquoise,
+                                )
+                            }
+                        } else {
+                            IconButton(
+                                onClick = onToggleDownload,
+                                modifier = Modifier.testTag("download_audio_${song.id}"),
+                            ) {
+                                Icon(
+                                    imageVector = if (isDownloaded) Icons.Rounded.CloudDone else Icons.Rounded.CloudDownload,
+                                    contentDescription = if (isDownloaded) strings.downloadedOffline else strings.downloadOffline,
+                                    tint = if (isDownloaded) colors.turquoise else colors.textSecondary,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
+                        }
+                    }
 
-            if (onToggleFavorite != null) {
-                IconButton(
-                    onClick = onToggleFavorite,
-                    modifier = Modifier.testTag("fav_btn_${song.id}"),
-                ) {
-                    Icon(
-                        imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = strings.favorite,
-                        tint = if (isFavorite) colors.pink else colors.textSecondary,
-                        modifier = Modifier.size(22.dp),
-                    )
+                    if (onToggleListenLater != null) {
+                        IconButton(
+                            onClick = onToggleListenLater,
+                            modifier = Modifier.testTag("listen_later_btn_${song.id}"),
+                        ) {
+                            Icon(
+                                imageVector = if (isInListenLater) Icons.Rounded.WatchLater else Icons.Outlined.WatchLater,
+                                contentDescription = if (isInListenLater) strings.inListenLater else strings.listenLaterAction,
+                                tint = if (isInListenLater) colors.yellow else colors.textSecondary,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+                    }
+
+                    if (onAddToPlaylist != null) {
+                        IconButton(
+                            onClick = onAddToPlaylist,
+                            modifier = Modifier.testTag("add_playlist_${song.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                contentDescription = strings.playlistsTab,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+
+                    if (onToggleFavorite != null) {
+                        IconButton(
+                            onClick = onToggleFavorite,
+                            modifier = Modifier.testTag("fav_btn_${song.id}"),
+                        ) {
+                            Icon(
+                                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = strings.favorite,
+                                tint = if (isFavorite) colors.pink else colors.textSecondary,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -576,6 +633,7 @@ fun MiniPlayerBar(
 ) {
     val colors = LocalAppColors.current
     val strings = LocalAppStrings.current
+    val thumbUrl = song.effectiveThumbnailUrl
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -595,11 +653,24 @@ fun MiniPlayerBar(
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(44.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(if (song.isAudioFile) colors.purple else colors.pink),
                 contentAlignment = Alignment.Center,
             ) {
+                if (thumbUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = thumbUrl,
+                        contentDescription = song.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(Color.Black.copy(alpha = 0.25f)),
+                    )
+                }
                 Icon(
                     imageVector = if (song.isAudioFile) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
                     contentDescription = strings.playerTitle,

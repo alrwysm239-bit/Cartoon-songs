@@ -419,6 +419,77 @@ class SupabaseRepository {
             }
         }
 
+    suspend fun bulkUpdateSongsAdmin(
+        accessToken: String,
+        songIds: List<String>,
+        fields: JSONObject,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (songIds.isEmpty()) return@withContext Result.success(Unit)
+        if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
+        val inList = songIds.joinToString(",") { it.trim() }
+        val request = Request.Builder()
+            .url("$baseUrl/rest/v1/songs?id=in.($inList)")
+            .supabaseHeaders(accessToken)
+            .header("Prefer", "return=minimal")
+            .patch(fields.toString().toRequestBody(jsonMediaType))
+            .build()
+        runCatching {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("تعذر تحديث الأناشيد المحددة (${response.code})")
+                }
+            }
+        }
+    }
+
+    suspend fun bulkDeleteSongsAdmin(
+        accessToken: String,
+        songs: List<Song>,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (songs.isEmpty()) return@withContext Result.success(Unit)
+        if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
+        val inList = songs.joinToString(",") { it.id.trim() }
+        val request = Request.Builder()
+            .url("$baseUrl/rest/v1/songs?id=in.($inList)")
+            .supabaseHeaders(accessToken)
+            .delete()
+            .build()
+        runCatching {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("تعذر حذف الأناشيد المحددة (${response.code})")
+                }
+            }
+            songs.mapNotNull { it.audioStoragePath?.takeIf(String::isNotBlank) }.forEach { path ->
+                deleteAudioFileAdmin(accessToken, path)
+            }
+        }
+    }
+
+    suspend fun updateSongsSortOrderAdmin(
+        accessToken: String,
+        orderPairs: List<Pair<String, Int>>,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (orderPairs.isEmpty()) return@withContext Result.success(Unit)
+        if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
+        runCatching {
+            for ((songId, sortOrder) in orderPairs) {
+                val payload = JSONObject().put("sort_order", sortOrder).toString()
+                val req = Request.Builder()
+                    .url("$baseUrl/rest/v1/songs?id=eq.$songId")
+                    .supabaseHeaders(accessToken)
+                    .header("Prefer", "return=minimal")
+                    .patch(payload.toRequestBody(jsonMediaType))
+                    .build()
+                client.newCall(req).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("تعذر حفظ الترتيب (${response.code})")
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun upsertCategoryAdmin(
         accessToken: String,
         category: Category,

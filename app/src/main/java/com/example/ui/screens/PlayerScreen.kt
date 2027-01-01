@@ -47,6 +47,8 @@ import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.WatchLater
+import androidx.compose.material.icons.outlined.WatchLater
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -140,6 +142,8 @@ fun PlayerScreen(
     downloadProgress: Float? = null,
     onSetPlaybackSpeed: (Float) -> Unit = {},
     onToggleDownloadAudio: (Song) -> Unit = {},
+    isInListenLater: Boolean = false,
+    onToggleListenLater: () -> Unit = {},
 ) {
     val colors = LocalAppColors.current
     val strings = LocalAppStrings.current
@@ -374,8 +378,7 @@ fun PlayerScreen(
                     style = MaterialTheme.typography.headlineSmall,
                     color = colors.textPrimary,
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    softWrap = true,
                 )
                 Text(
                     text = buildString {
@@ -701,6 +704,41 @@ fun PlayerScreen(
                 )
             }
 
+            // Listen Later Quick Toggle Button
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onToggleListenLater)
+                    .testTag("player_listen_later_btn"),
+                shape = RoundedCornerShape(16.dp),
+                color = if (isInListenLater) colors.yellow.copy(alpha = 0.2f) else colors.cardBackground,
+                border = if (isInListenLater) BorderStroke(1.dp, colors.yellow.copy(alpha = 0.6f)) else null,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isInListenLater) Icons.Rounded.WatchLater else Icons.Outlined.WatchLater,
+                        contentDescription = if (isInListenLater) strings.inListenLater else strings.listenLaterAction,
+                        tint = if (isInListenLater) colors.yellow else colors.textSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isInListenLater) strings.inListenLater else strings.listenLaterAction,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isInListenLater) colors.yellow else colors.textPrimary,
+                    )
+                }
+            }
+
             // Lyrics Button (when lyrics are present)
             if (!song.lyrics.isNullOrBlank()) {
                 Surface(
@@ -756,18 +794,28 @@ fun PlayerScreen(
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val nextThumb = upcoming.effectiveThumbnailUrl
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .width(64.dp)
+                                    .height(48.dp)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(colors.pink),
                                 contentAlignment = Alignment.Center,
                             ) {
+                                if (nextThumb.isNotBlank()) {
+                                    AsyncImage(
+                                        model = nextThumb,
+                                        contentDescription = upcoming.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.matchParentSize(),
+                                    )
+                                }
                                 Box(
                                     modifier = Modifier
                                         .size(26.dp)
                                         .clip(CircleShape)
-                                        .background(Color.White),
+                                        .background(Color.White.copy(alpha = 0.92f)),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
@@ -784,8 +832,7 @@ fun PlayerScreen(
                                     text = "${strings.upNextPrefix} ${upcoming.title}",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    softWrap = true,
                                 )
                                 Text(
                                     text = formatLocalizedDigits(upcoming.durationFormatted, strings.language),

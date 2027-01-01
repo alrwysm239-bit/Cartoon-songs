@@ -39,6 +39,12 @@ object StarterCatalog {
             color = "#9B7BFF",
             sortOrder = 4,
         ),
+        Category(
+            id = "cat-basma",
+            name = "قناة بسمة",
+            color = "#4CD97B",
+            sortOrder = 5,
+        ),
     )
 
     val songs = listOf(
@@ -169,6 +175,38 @@ object StarterCatalog {
             createdAt = daysAgoIso(3),
             playCount = 24,
             localDurationSeconds = 148,
+        ),
+        Song(
+            id = "song-9",
+            categoryId = "cat-basma",
+            title = "أشرقت شمس الصباح - قناة بسمة",
+            youtubeId = "M7lc1UVf-VE",
+            thumbnailUrl = "https://i.ytimg.com/vi/M7lc1UVf-VE/hqdefault.jpg",
+            keywords = "بسمة، صباح، أطفال، بدون موسيقى",
+            sourcePermission = "قناة بسمة الرسمية - تضمين رسمي بدون موسيقى",
+            noMusic = true,
+            published = true,
+            featured = false,
+            sortOrder = 9,
+            createdAt = daysAgoIso(1),
+            playCount = 18,
+            localDurationSeconds = 132,
+        ),
+        Song(
+            id = "song-10",
+            categoryId = "cat-basma",
+            title = "بسمة الخير والأمل للأطفال",
+            youtubeId = "YE7VzlLtp-4",
+            thumbnailUrl = "https://i.ytimg.com/vi/YE7VzlLtp-4/hqdefault.jpg",
+            keywords = "بسمة، خير، أمل، قيم",
+            sourcePermission = "قناة بسمة الرسمية - تضمين رسمي بدون موسيقى",
+            noMusic = true,
+            published = true,
+            featured = false,
+            sortOrder = 10,
+            createdAt = daysAgoIso(2),
+            playCount = 11,
+            localDurationSeconds = 144,
         ),
     )
 

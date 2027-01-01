@@ -110,6 +110,10 @@ data class AppStrings(
     val suggestNotesLabel: String,
     val sendSuggestion: String,
     val sortLabel: String,
+    val listenLaterTab: String,
+    val listenLaterAction: String,
+    val inListenLater: String,
+    val listenLaterEmpty: String,
 )
 
 val ArabicStrings = AppStrings(
@@ -216,6 +220,10 @@ val ArabicStrings = AppStrings(
     suggestNotesLabel = "القسم أو رابط المصدر (اختياري)",
     sendSuggestion = "إرسال الاقتراح",
     sortLabel = "الترتيب:",
+    listenLaterTab = "استمع لاحقاً",
+    listenLaterAction = "استمع لاحقاً",
+    inListenLater = "في قائمة لاحقاً",
+    listenLaterEmpty = "أضف أناشيد لقائمة «استمع لاحقاً» لتعود إليها بسهولة",
 )
 
 val EnglishStrings = AppStrings(
@@ -322,6 +330,10 @@ val EnglishStrings = AppStrings(
     suggestNotesLabel = "Category or source link (optional)",
     sendSuggestion = "Send Suggestion",
     sortLabel = "Sort:",
+    listenLaterTab = "Listen Later",
+    listenLaterAction = "Listen Later",
+    inListenLater = "Saved for Later",
+    listenLaterEmpty = "Save nasheeds to Listen Later to come back to them easily",
 )
 
 val LocalAppStrings = staticCompositionLocalOf { ArabicStrings }

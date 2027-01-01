@@ -19,6 +19,19 @@ data class YouTubeOEmbedInfo(
     val authorName: String,
 )
 
+data class PlaylistPreviewItem(
+    val info: YouTubeOEmbedInfo,
+    val isDuplicate: Boolean = false,
+    val selected: Boolean = !isDuplicate,
+)
+
+data class YouTubePlaylistFetchResult(
+    val items: List<PlaylistPreviewItem>,
+    val skippedPrivateOrDeletedCount: Int,
+    val duplicateCount: Int,
+    val pagesFetched: Int,
+)
+
 object YouTubeHelper {
     private val videoIdRegex = Regex("^[a-zA-Z0-9_-]{11}$")
     private val playlistIdRegex = Regex("^[a-zA-Z0-9_-]{10,64}$")
@@ -147,6 +160,135 @@ object YouTubeHelper {
                 }
             }
         }
+
+    /**
+     * Fetches ALL items from a YouTube playlist using YouTube Data API v3 (playlistItems)
+     * with full nextPageToken pagination using the admin's own device-encrypted API key.
+     * Automatically skips Private / Deleted videos and flags duplicates already in the catalog.
+     */
+    suspend fun fetchPlaylistItemsWithApiKey(
+        playlistUrlOrId: String,
+        apiKey: String,
+        existingVideoIds: Set<String>,
+    ): Result<YouTubePlaylistFetchResult> = withContext(Dispatchers.IO) {
+        val playlistId = extractPlaylistId(playlistUrlOrId)
+            ?: return@withContext Result.failure(IllegalArgumentException("رابط قائمة تشغيل يوتيوب غير صالح"))
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("يرجى إدخال مفتاح YouTube Data API v3 أولاً"))
+        }
+
+        val normalizedExisting = existingVideoIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val seenInPlaylist = mutableSetOf<String>()
+        val results = mutableListOf<PlaylistPreviewItem>()
+        var skippedPrivateOrDeleted = 0
+        var duplicateCount = 0
+        var pagesFetched = 0
+        var nextPageToken: String? = null
+        val maxPages = 40 // Safety cap (~2,000 videos)
+
+        runCatching {
+            val encodedPlaylist = URLEncoder.encode(playlistId, "UTF-8")
+            val encodedKey = URLEncoder.encode(cleanKey, "UTF-8")
+
+            do {
+                val pageParam = if (!nextPageToken.isNullOrBlank()) {
+                    "&pageToken=${URLEncoder.encode(nextPageToken, "UTF-8")}"
+                } else {
+                    ""
+                }
+                val url = "https://www.googleapis.com/youtube/v3/playlistItems" +
+                    "?part=snippet,status&playlistId=$encodedPlaylist&maxResults=50&key=$encodedKey$pageParam"
+
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .build()
+
+                val pageJson = client.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val apiMessage = runCatching {
+                            JSONObject(body).optJSONObject("error")?.optString("message").orEmpty()
+                        }.getOrDefault("")
+                        val detail = if (apiMessage.isNotBlank()) " — $apiMessage" else ""
+                        throw IllegalStateException("فشل جلب قائمة التشغيل من YouTube API (${response.code})$detail")
+                    }
+                    JSONObject(body)
+                }
+
+                pagesFetched++
+                val arr = pageJson.optJSONArray("items")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val snippet = item.optJSONObject("snippet") ?: continue
+                        val status = item.optJSONObject("status")
+                        val resourceId = snippet.optJSONObject("resourceId")
+                        val videoId = resourceId?.optString("videoId").orEmpty().trim()
+                        val rawTitle = snippet.optString("title", "").trim()
+                        val privacyStatus = status?.optString("privacyStatus", "").orEmpty().lowercase()
+
+                        val isPrivateOrDeleted = videoId.isEmpty() ||
+                            !videoIdRegex.matches(videoId) ||
+                            rawTitle.equals("Private video", ignoreCase = true) ||
+                            rawTitle.equals("Deleted video", ignoreCase = true) ||
+                            privacyStatus == "private" ||
+                            privacyStatus == "privacystatusunspecified"
+
+                        if (isPrivateOrDeleted) {
+                            skippedPrivateOrDeleted++
+                            continue
+                        }
+
+                        if (!seenInPlaylist.add(videoId)) {
+                            duplicateCount++
+                            continue
+                        }
+
+                        val isDupInCatalog = videoId in normalizedExisting
+                        if (isDupInCatalog) {
+                            duplicateCount++
+                        }
+
+                        val thumbs = snippet.optJSONObject("thumbnails")
+                        val thumbUrl = thumbs?.optJSONObject("high")?.optString("url")
+                            ?.takeIf { it.isNotBlank() }
+                            ?: thumbs?.optJSONObject("medium")?.optString("url")
+                                ?.takeIf { it.isNotBlank() }
+                            ?: thumbs?.optJSONObject("default")?.optString("url")
+                                ?.takeIf { it.isNotBlank() }
+                            ?: defaultThumbnailUrl(videoId)
+
+                        val author = snippet.optString("videoOwnerChannelTitle")
+                            .ifBlank { snippet.optString("channelTitle", "") }
+
+                        results.add(
+                            PlaylistPreviewItem(
+                                info = YouTubeOEmbedInfo(
+                                    videoId = videoId,
+                                    title = rawTitle.ifBlank { "نشيد ($videoId)" },
+                                    thumbnailUrl = thumbUrl,
+                                    authorName = author,
+                                ),
+                                isDuplicate = isDupInCatalog,
+                                selected = !isDupInCatalog,
+                            ),
+                        )
+                    }
+                }
+
+                nextPageToken = pageJson.optString("nextPageToken", "").takeIf { it.isNotBlank() }
+            } while (nextPageToken != null && pagesFetched < maxPages)
+
+            YouTubePlaylistFetchResult(
+                items = results,
+                skippedPrivateOrDeletedCount = skippedPrivateOrDeleted,
+                duplicateCount = duplicateCount,
+                pagesFetched = pagesFetched,
+            )
+        }
+    }
 
     suspend fun fetchBatchMetadata(rawLines: String): List<YouTubeOEmbedInfo> =
         withContext(Dispatchers.IO) {

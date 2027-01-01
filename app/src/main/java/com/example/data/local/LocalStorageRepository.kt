@@ -77,10 +77,17 @@ class LocalStorageRepository(private val context: Context) {
         val PLAYBACK_POSITIONS = stringPreferencesKey("playback_positions")
         val LAST_SONG_ID = stringPreferencesKey("last_song_id")
         val WEEKLY_WATCH = stringPreferencesKey("weekly_watch_history")
+        val LISTEN_LATER_IDS = stringPreferencesKey("listen_later_ids")
     }
 
     val favoriteIdsFlow: Flow<List<String>> = context.appDataStore.data.map { prefs ->
         prefs[Keys.FAVORITE_IDS]?.let { json ->
+            runCatching { stringListAdapter.fromJson(json) }.getOrNull()
+        } ?: emptyList()
+    }
+
+    val listenLaterIdsFlow: Flow<List<String>> = context.appDataStore.data.map { prefs ->
+        prefs[Keys.LISTEN_LATER_IDS]?.let { json ->
             runCatching { stringListAdapter.fromJson(json) }.getOrNull()
         } ?: emptyList()
     }
@@ -195,6 +202,20 @@ class LocalStorageRepository(private val context: Context) {
                 listOf(songId) + current
             }
             prefs[Keys.FAVORITE_IDS] = stringListAdapter.toJson(updated)
+        }
+    }
+
+    suspend fun toggleListenLater(songId: String) {
+        context.appDataStore.edit { prefs ->
+            val current = prefs[Keys.LISTEN_LATER_IDS]?.let {
+                runCatching { stringListAdapter.fromJson(it) }.getOrNull()
+            } ?: emptyList()
+            val updated = if (songId in current) {
+                current - songId
+            } else {
+                listOf(songId) + current
+            }
+            prefs[Keys.LISTEN_LATER_IDS] = stringListAdapter.toJson(updated)
         }
     }
 

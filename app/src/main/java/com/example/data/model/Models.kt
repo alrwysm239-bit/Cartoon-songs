@@ -138,7 +138,8 @@ data class Category(
                 name.contains("MBC", ignoreCase = true) -> "#FFC93C"
                 name.contains("كرتون") || name.contains("CN", ignoreCase = true) -> "#FF5D8F"
                 name.contains("باور") -> "#9B7BFF"
-                else -> listOf("#3DD6D0", "#FFC93C", "#FF5D8F", "#9B7BFF")[(sortOrder - 1).coerceAtLeast(0) % 4]
+                name.contains("بسمة") -> "#4CD97B"
+                else -> listOf("#3DD6D0", "#FFC93C", "#FF5D8F", "#9B7BFF", "#4CD97B")[(sortOrder - 1).coerceAtLeast(0) % 5]
             }
         }
 }

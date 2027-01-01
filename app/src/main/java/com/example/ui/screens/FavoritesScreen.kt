@@ -31,7 +31,9 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.WatchLater
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,11 +54,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.data.model.AppLanguage
 import com.example.data.model.Category
 import com.example.data.model.Song
@@ -74,10 +78,12 @@ fun FavoritesScreen(
     categories: List<Category>,
     allSongs: List<Song>,
     favoriteIds: List<String>,
+    listenLaterIds: List<String> = emptyList(),
     playlists: List<UserPlaylist>,
     playbackPositions: Map<String, Float>,
     onPlaySong: (Song, List<Song>) -> Unit,
     onToggleFavorite: (String) -> Unit,
+    onToggleListenLater: (String) -> Unit = {},
     onCreatePlaylist: (String) -> Unit,
     onRenamePlaylist: (String, String) -> Unit,
     onMovePlaylist: (String, Int) -> Unit,
@@ -93,7 +99,7 @@ fun FavoritesScreen(
 ) {
     val colors = LocalAppColors.current
     val strings = LocalAppStrings.current
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Favorites, 1 = Playlists
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Favorites, 1 = Listen Later, 2 = Playlists
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
     var renamingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
@@ -105,6 +111,9 @@ fun FavoritesScreen(
     val categoryById = remember(categories) { categories.associateBy { it.id } }
     val favoriteSongs = remember(favoriteIds, songMap) {
         favoriteIds.mapNotNull { songMap[it] }
+    }
+    val listenLaterSongs = remember(listenLaterIds, songMap) {
+        listenLaterIds.mapNotNull { songMap[it] }
     }
 
     Box(
@@ -145,8 +154,9 @@ fun FavoritesScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         val favLabel = "${strings.favoritesTab} (${formatLocalizedDigits(favoriteSongs.size.toString(), strings.language)})"
+                        val laterLabel = "${strings.listenLaterTab} (${formatLocalizedDigits(listenLaterSongs.size.toString(), strings.language)})"
                         val plLabel = "${strings.playlistsTab} (${formatLocalizedDigits(playlists.size.toString(), strings.language)})"
-                        listOf(favLabel, plLabel).forEachIndexed { idx, label ->
+                        listOf(favLabel, laterLabel, plLabel).forEachIndexed { idx, label ->
                             val active = selectedTab == idx
                             Surface(
                                 modifier = Modifier
@@ -161,13 +171,11 @@ fun FavoritesScreen(
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(
                                         text = label,
-                                        style = MaterialTheme.typography.titleSmall,
+                                        style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold,
                                         color = if (active) NavyDeep else colors.textSecondary,
                                         textAlign = TextAlign.Center,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
                                     )
                                 }
                             }
@@ -211,11 +219,79 @@ fun FavoritesScreen(
                         badgeColor = palette[index % palette.size],
                         categoryName = categoryById[song.categoryId]?.name,
                         isFavorite = true,
+                        isInListenLater = song.id in listenLaterIds,
                         savedPositionSeconds = playbackPositions[song.id] ?: 0f,
                         isDownloaded = song.id in downloadedAudioIds,
                         downloadProgress = audioDownloadProgress[song.id],
                         onPlay = { onPlaySong(song, favoriteSongs) },
                         onToggleFavorite = { onToggleFavorite(song.id) },
+                        onToggleListenLater = { onToggleListenLater(song.id) },
+                        onAddToPlaylist = { playlistTargetSong = song },
+                        onToggleDownload = { onToggleDownloadAudio(song) },
+                    )
+                }
+            }
+        } else if (selectedTab == 1) {
+            if (listenLaterSongs.isEmpty()) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WatchLater,
+                                contentDescription = null,
+                                tint = colors.yellow,
+                                modifier = Modifier.size(48.dp),
+                            )
+                            Text(
+                                text = strings.listenLaterEmpty,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.textSecondary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+            } else {
+                item {
+                    Button(
+                        onClick = { onPlaySong(listenLaterSongs.first(), listenLaterSongs) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.yellow,
+                            contentColor = NavyDeep,
+                        ),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("listen_later_play_all_btn"),
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.playAll, fontWeight = FontWeight.Bold)
+                    }
+                }
+                val palette = listOf(colors.yellow, colors.turquoise, colors.purple, colors.pink)
+                itemsIndexed(listenLaterSongs, key = { _, item -> "later_${item.id}" }) { index, song ->
+                    SongListCard(
+                        song = song,
+                        badgeColor = palette[index % palette.size],
+                        categoryName = categoryById[song.categoryId]?.name,
+                        isFavorite = song.id in favoriteIds,
+                        isInListenLater = true,
+                        savedPositionSeconds = playbackPositions[song.id] ?: 0f,
+                        isDownloaded = song.id in downloadedAudioIds,
+                        downloadProgress = audioDownloadProgress[song.id],
+                        onPlay = { onPlaySong(song, listenLaterSongs) },
+                        onToggleFavorite = { onToggleFavorite(song.id) },
+                        onToggleListenLater = { onToggleListenLater(song.id) },
                         onAddToPlaylist = { playlistTargetSong = song },
                         onToggleDownload = { onToggleDownloadAudio(song) },
                     )
@@ -400,60 +476,93 @@ fun FavoritesScreen(
                                     } else {
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             plSongs.forEachIndexed { sIdx, song ->
-                                                Row(
+                                                val plThumb = song.effectiveThumbnailUrl
+                                                Column(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .heightIn(min = 48.dp)
+                                                        .heightIn(min = 56.dp)
                                                         .clip(RoundedCornerShape(14.dp))
                                                         .background(colors.cardElevated)
                                                         .clickable { onPlaySong(song, plSongs) }
-                                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                        .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 2.dp),
                                                 ) {
-                                                    Text(
-                                                        text = song.title,
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        color = colors.textPrimary,
-                                                        maxLines = 2,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.weight(1f),
-                                                    )
-                                                    if (sIdx > 0) {
-                                                        IconButton(
-                                                            onClick = { onMoveSongInPlaylist(playlist.id, song.id, -1) },
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Rounded.ArrowUpward,
-                                                                contentDescription = null,
-                                                                tint = colors.textSecondary,
-                                                                modifier = Modifier.size(18.dp),
-                                                            )
-                                                        }
-                                                    }
-                                                    if (sIdx < plSongs.lastIndex) {
-                                                        IconButton(
-                                                            onClick = { onMoveSongInPlaylist(playlist.id, song.id, 1) },
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Rounded.ArrowDownward,
-                                                                contentDescription = null,
-                                                                tint = colors.textSecondary,
-                                                                modifier = Modifier.size(18.dp),
-                                                            )
-                                                        }
-                                                    }
-                                                    IconButton(
-                                                        onClick = {
-                                                            onRemoveSongFromPlaylist(playlist.id, song.id)
-                                                        },
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.Top,
                                                     ) {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.Delete,
-                                                            contentDescription = null,
-                                                            tint = colors.pink,
-                                                            modifier = Modifier.size(18.dp),
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .width(56.dp)
+                                                                .height(42.dp)
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .background(colors.purple.copy(alpha = 0.25f)),
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
+                                                            if (plThumb.isNotBlank()) {
+                                                                AsyncImage(
+                                                                    model = plThumb,
+                                                                    contentDescription = song.title,
+                                                                    contentScale = ContentScale.Crop,
+                                                                    modifier = Modifier.matchParentSize(),
+                                                                )
+                                                            } else {
+                                                                Icon(
+                                                                    imageVector = if (song.isAudioFile) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
+                                                                    contentDescription = null,
+                                                                    tint = colors.purple,
+                                                                )
+                                                            }
+                                                        }
+                                                        Spacer(modifier = Modifier.width(10.dp))
+                                                        Text(
+                                                            text = song.title,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            color = colors.textPrimary,
+                                                            softWrap = true,
+                                                            modifier = Modifier.weight(1f),
                                                         )
+                                                    }
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.End,
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        if (sIdx > 0) {
+                                                            IconButton(
+                                                                onClick = { onMoveSongInPlaylist(playlist.id, song.id, -1) },
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.ArrowUpward,
+                                                                    contentDescription = null,
+                                                                    tint = colors.textSecondary,
+                                                                    modifier = Modifier.size(18.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                        if (sIdx < plSongs.lastIndex) {
+                                                            IconButton(
+                                                                onClick = { onMoveSongInPlaylist(playlist.id, song.id, 1) },
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.ArrowDownward,
+                                                                    contentDescription = null,
+                                                                    tint = colors.textSecondary,
+                                                                    modifier = Modifier.size(18.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                        IconButton(
+                                                            onClick = {
+                                                                onRemoveSongFromPlaylist(playlist.id, song.id)
+                                                            },
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Delete,
+                                                                contentDescription = null,
+                                                                tint = colors.pink,
+                                                                modifier = Modifier.size(18.dp),
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }

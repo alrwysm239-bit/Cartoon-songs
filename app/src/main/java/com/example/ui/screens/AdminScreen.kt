@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,15 +33,25 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Publish
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.TrendingUp
@@ -63,6 +75,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,8 +85,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -81,6 +97,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import com.example.data.model.AppAnnouncement
 import com.example.data.model.AppLanguage
@@ -129,10 +146,24 @@ fun AdminScreen(
     bottomContentPadding: PaddingValues,
     onUploadAudio: (String, ByteArray, String) -> Unit = { _, _, _ -> },
     onDeleteSuggestion: (String) -> Unit = {},
+    getSavedYouTubeApiKey: () -> String = { "" },
+    onSaveYouTubeApiKey: (String) -> Unit = {},
+    onClearYouTubeApiKey: () -> Unit = {},
+    onFetchPlaylistPreview: (String, String) -> Unit = { _, _ -> },
+    onTogglePreviewItem: (String) -> Unit = {},
+    onSetAllPreviewSelected: (Boolean) -> Unit = {},
+    onImportSelectedPreview: (String?, () -> Unit) -> Unit = { _, _ -> },
+    onClearPreview: () -> Unit = {},
+    onBulkPublishSongs: (Set<String>, Boolean, () -> Unit) -> Unit = { _, _, _ -> },
+    onBulkMoveSongs: (Set<String>, String?, () -> Unit) -> Unit = { _, _, _ -> },
+    onBulkEditSongs: (Set<String>, String?, String?, String?, Boolean, Boolean, () -> Unit) -> Unit = { _, _, _, _, _, _, _ -> },
+    onBulkDeleteSongs: (Set<String>, () -> Unit) -> Unit = { _, _ -> },
+    onReorderSongs: (List<Song>) -> Unit = {},
 ) {
     val colors = LocalAppColors.current
     val strings = LocalAppStrings.current
     val context = LocalContext.current
+    val density = LocalDensity.current
     val isAuthorized = adminState.session != null
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0=Songs, 1=Categories, 2=Reports, 3=Announcements
@@ -143,6 +174,25 @@ fun AdminScreen(
     var showBatchImportDialog by remember { mutableStateOf(false) }
     var editingAnnouncement by remember { mutableStateOf<AppAnnouncement?>(null) }
     var isNewAnnouncement by remember { mutableStateOf(false) }
+
+    // Search & filter state for Songs tab
+    var adminSearchQuery by remember { mutableStateOf("") }
+    var filterCategoryId by remember { mutableStateOf<String?>(null) }
+    var filterStatus by remember { mutableIntStateOf(0) } // 0=All, 1=Published, 2=Draft, 3=Featured
+    var filterMediaType by remember { mutableIntStateOf(0) } // 0=All, 1=YouTube, 2=Audio
+
+    // Multi-select bulk actions state
+    var multiSelectMode by remember { mutableStateOf(false) }
+    var selectedSongIds by remember { mutableStateOf(setOf<String>()) }
+    var showBulkPublishDialog by remember { mutableStateOf(false) }
+    var showBulkMoveDialog by remember { mutableStateOf(false) }
+    var showBulkEditDialog by remember { mutableStateOf(false) }
+    var showBulkDeleteDialog by remember { mutableStateOf(false) }
+
+    // Drag-and-drop reorder state (active when no search/filter narrows the list)
+    var localOrderedSongs by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var draggingSongId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -249,11 +299,58 @@ fun AdminScreen(
             return
         }
 
-        val songsList = catalog.allAdminSongs.ifEmpty { catalog.publishedSongs }
+        val sourceSongsList = catalog.allAdminSongs.ifEmpty { catalog.publishedSongs }
+        LaunchedEffect(sourceSongsList) {
+            if (draggingSongId == null) {
+                localOrderedSongs = sourceSongsList.sortedBy { it.sortOrder }
+            }
+        }
+        val songsList = if (localOrderedSongs.isNotEmpty() && localOrderedSongs.size == sourceSongsList.size) {
+            localOrderedSongs
+        } else {
+            sourceSongsList
+        }
+        val categoryById = remember(catalog.categories) { catalog.categories.associateBy { it.id } }
+
+        val publishedCount = songsList.count { it.published }
         val draftsCount = songsList.count { !it.published }
+        val audioCount = songsList.count { it.isAudioFile }
+        val youtubeCount = songsList.size - audioCount
+        val totalPlaysCount = songsList.sumOf { it.playCount }
         val topPlayedSongs = remember(songsList) {
             songsList.sortedByDescending { it.playCount }.take(5)
         }
+
+        val isFiltered = adminSearchQuery.isNotBlank() ||
+            filterCategoryId != null ||
+            filterStatus != 0 ||
+            filterMediaType != 0
+        val filteredSongsList = remember(songsList, adminSearchQuery, filterCategoryId, filterStatus, filterMediaType, categoryById) {
+            val q = adminSearchQuery.trim().lowercase()
+            songsList.filter { song ->
+                if (filterCategoryId != null && song.categoryId != filterCategoryId) return@filter false
+                when (filterStatus) {
+                    1 -> if (!song.published) return@filter false
+                    2 -> if (song.published) return@filter false
+                    3 -> if (!song.featured) return@filter false
+                }
+                when (filterMediaType) {
+                    1 -> if (song.isAudioFile) return@filter false
+                    2 -> if (!song.isAudioFile) return@filter false
+                }
+                if (q.isNotEmpty()) {
+                    val catName = categoryById[song.categoryId]?.name.orEmpty().lowercase()
+                    val matchesTitle = song.title.lowercase().contains(q)
+                    val matchesKeywords = song.keywords.orEmpty().lowercase().contains(q)
+                    val matchesCat = catName.contains(q)
+                    if (!matchesTitle && !matchesKeywords && !matchesCat) return@filter false
+                }
+                true
+            }
+        }
+
+        val canDragReorder = !isFiltered && !multiSelectMode
+        val dragStepPx = with(density) { 124.dp.toPx() }
 
         LazyColumn(
             modifier = Modifier
@@ -284,30 +381,55 @@ fun AdminScreen(
                 }
             }
 
-            // 3 Stat Cards
+            // Expanded Statistics Rows
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    AdminStatCard(
-                        value = formatLocalizedDigits(songsList.size.toString(), strings.language),
-                        label = if (strings.language == AppLanguage.AR) "الأناشيد" else "Songs",
-                        valueColor = colors.turquoise,
-                        modifier = Modifier.weight(1f),
-                    )
-                    AdminStatCard(
-                        value = formatLocalizedDigits(catalog.categories.size.toString(), strings.language),
-                        label = if (strings.language == AppLanguage.AR) "الأقسام" else "Categories",
-                        valueColor = colors.yellow,
-                        modifier = Modifier.weight(1f),
-                    )
-                    AdminStatCard(
-                        value = formatLocalizedDigits(draftsCount.toString(), strings.language),
-                        label = if (strings.language == AppLanguage.AR) "المسودات" else "Drafts",
-                        valueColor = colors.pink,
-                        modifier = Modifier.weight(1f),
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AdminStatCard(
+                            value = formatLocalizedDigits(songsList.size.toString(), strings.language),
+                            label = if (strings.language == AppLanguage.AR) "الإجمالي" else "Total",
+                            valueColor = colors.turquoise,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AdminStatCard(
+                            value = formatLocalizedDigits(publishedCount.toString(), strings.language),
+                            label = if (strings.language == AppLanguage.AR) "منشور" else "Live",
+                            valueColor = colors.yellow,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AdminStatCard(
+                            value = formatLocalizedDigits(draftsCount.toString(), strings.language),
+                            label = if (strings.language == AppLanguage.AR) "مسودة" else "Drafts",
+                            valueColor = colors.pink,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AdminStatCard(
+                            value = formatLocalizedDigits(youtubeCount.toString(), strings.language),
+                            label = if (strings.language == AppLanguage.AR) "يوتيوب" else "YouTube",
+                            valueColor = colors.pink,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AdminStatCard(
+                            value = formatLocalizedDigits(audioCount.toString(), strings.language),
+                            label = if (strings.language == AppLanguage.AR) "صوتي" else "Audio",
+                            valueColor = colors.purple,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AdminStatCard(
+                            value = formatLocalizedDigits(totalPlaysCount.toString(), strings.language),
+                            label = if (strings.language == AppLanguage.AR) "التشغيلات" else "Plays",
+                            valueColor = colors.turquoise,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
 
@@ -334,32 +456,31 @@ fun AdminScreen(
                                     contentDescription = null,
                                     tint = colors.turquoise,
                                 )
-                                Column {
-                                    Text(
-                                        text = if (strings.language == AppLanguage.AR) {
-                                            "الأكثر تشغيلاً (عدّاد إجمالي بدون بيانات شخصية)"
-                                        } else {
-                                            "Most Played (Anonymous Aggregate Counter)"
-                                        },
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = colors.textPrimary,
-                                    )
-                                }
+                                Text(
+                                    text = if (strings.language == AppLanguage.AR) {
+                                        "الأكثر تشغيلاً (عدّاد إجمالي بدون بيانات شخصية)"
+                                    } else {
+                                        "Most Played (Anonymous Aggregate Counter)"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary,
+                                )
                             }
                             topPlayedSongs.forEachIndexed { idx, s ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
+                                    verticalAlignment = Alignment.Top,
                                 ) {
                                     Text(
                                         text = "${formatLocalizedDigits((idx + 1).toString(), strings.language)}. ${s.title}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
+                                        softWrap = true,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 8.dp),
                                     )
                                     Surface(
                                         shape = RoundedCornerShape(50),
@@ -526,118 +647,544 @@ fun AdminScreen(
 
             when (selectedTab) {
                 0 -> {
-                    items(songsList, key = { it.id }) { song ->
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = colors.cardBackground,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
+                    // Admin Search & Filters + Multi-Select Toggle
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = adminSearchQuery,
+                                onValueChange = { adminSearchQuery = it },
+                                placeholder = {
+                                    Text(
+                                        if (strings.language == AppLanguage.AR) "ابحث في الأناشيد أو الكلمات المفتاحية..." else "Search nasheeds or keywords...",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.yellow)
+                                },
+                                trailingIcon = {
+                                    if (adminSearchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { adminSearchQuery = "" }) {
+                                            Icon(Icons.Rounded.Close, contentDescription = null)
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("admin_search_input"),
+                            )
+
+                            // Status filter chips
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = if (song.published) colors.turquoise else colors.pink,
-                                ) {
-                                    Text(
-                                        text = if (song.published) {
-                                            if (strings.language == AppLanguage.AR) "منشور" else "Live"
-                                        } else {
-                                            if (strings.language == AppLanguage.AR) "مسودة" else "Draft"
-                                        },
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (song.published) NavyDeep else Color.White,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                val statuses = if (strings.language == AppLanguage.AR) {
+                                    listOf("الكل", "منشور", "مسودة", "نشيد اليوم")
+                                } else {
+                                    listOf("All", "Live", "Draft", "Featured")
+                                }
+                                statuses.forEachIndexed { idx, label ->
+                                    FilterChip(
+                                        selected = filterStatus == idx,
+                                        onClick = { filterStatus = idx },
+                                        label = { Text(label) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = colors.yellow,
+                                            selectedLabelColor = NavyDeep,
+                                            containerColor = colors.cardBackground,
+                                            labelColor = colors.textSecondary,
+                                        ),
+                                        border = null,
+                                        modifier = Modifier.testTag("admin_filter_status_$idx"),
                                     )
                                 }
+                                val mediaLabels = if (strings.language == AppLanguage.AR) {
+                                    listOf("كل الأنواع", "يوتيوب", "صوتي")
+                                } else {
+                                    listOf("All Types", "YouTube", "Audio")
+                                }
+                                mediaLabels.forEachIndexed { idx, label ->
+                                    FilterChip(
+                                        selected = filterMediaType == idx,
+                                        onClick = { filterMediaType = idx },
+                                        label = { Text(label) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = colors.purple,
+                                            selectedLabelColor = Color.White,
+                                            containerColor = colors.cardBackground,
+                                            labelColor = colors.textSecondary,
+                                        ),
+                                        border = null,
+                                        modifier = Modifier.testTag("admin_filter_type_$idx"),
+                                    )
+                                }
+                            }
 
-                                Spacer(modifier = Modifier.width(10.dp))
+                            // Category filter chips
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                FilterChip(
+                                    selected = filterCategoryId == null,
+                                    onClick = { filterCategoryId = null },
+                                    label = { Text(if (strings.language == AppLanguage.AR) "كل الأقسام" else "All Categories") },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = colors.turquoise,
+                                        selectedLabelColor = NavyDeep,
+                                        containerColor = colors.cardBackground,
+                                        labelColor = colors.textSecondary,
+                                    ),
+                                    border = null,
+                                )
+                                catalog.categories.forEach { cat ->
+                                    FilterChip(
+                                        selected = filterCategoryId == cat.id,
+                                        onClick = { filterCategoryId = if (filterCategoryId == cat.id) null else cat.id },
+                                        label = { Text(cat.name) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = colors.turquoise,
+                                            selectedLabelColor = NavyDeep,
+                                            containerColor = colors.cardBackground,
+                                            labelColor = colors.textSecondary,
+                                        ),
+                                        border = null,
+                                    )
+                                }
+                            }
 
-                                Column(modifier = Modifier.weight(1f)) {
+                            // Multi-select & Reorder Hint Toolbar
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        multiSelectMode = !multiSelectMode
+                                        if (!multiSelectMode) selectedSongIds = emptySet()
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_multi_select_toggle_btn"),
+                                ) {
+                                    Icon(
+                                        imageVector = if (multiSelectMode) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                                        contentDescription = null,
+                                        tint = colors.yellow,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (multiSelectMode) {
+                                            if (strings.language == AppLanguage.AR) "إلغاء التحديد" else "Exit Select"
+                                        } else {
+                                            if (strings.language == AppLanguage.AR) "تحديد متعدد" else "Multi-Select"
+                                        },
+                                        color = colors.yellow,
+                                    )
+                                }
+                                if (canDragReorder) {
+                                    Text(
+                                        text = if (strings.language == AppLanguage.AR) "اسحب ⠿ لإعادة الترتيب" else "Drag handle to reorder",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Bulk Action Bar (visible in multi-select mode)
+                    if (multiSelectMode) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = colors.cardElevated,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
                                     Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         Text(
-                                            text = song.title,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = colors.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false),
+                                            text = if (strings.language == AppLanguage.AR) {
+                                                "المحدد: ${formatLocalizedDigits(selectedSongIds.size.toString(), strings.language)}"
+                                            } else {
+                                                "Selected: ${selectedSongIds.size}"
+                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.yellow,
                                         )
-                                        if (song.isAudioFile) {
-                                            Surface(
-                                                shape = RoundedCornerShape(50),
-                                                color = colors.purple.copy(alpha = 0.25f),
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            TextButton(
+                                                onClick = {
+                                                    selectedSongIds = filteredSongsList.map { it.id }.toSet()
+                                                },
                                             ) {
-                                                Text(
-                                                    text = strings.audioBadge,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = colors.purple,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                )
+                                                Text(if (strings.language == AppLanguage.AR) "تحديد الكل" else "All", color = colors.turquoise)
+                                            }
+                                            TextButton(onClick = { selectedSongIds = emptySet() }) {
+                                                Text(if (strings.language == AppLanguage.AR) "مسح" else "Clear", color = colors.textSecondary)
                                             }
                                         }
                                     }
-                                    val playText = formatLocalizedDigits(song.playCount.toString(), strings.language)
-                                    val orderText = formatLocalizedDigits(song.sortOrder.toString(), strings.language)
-                                    Text(
-                                        text = if (song.featured) {
-                                            if (strings.language == AppLanguage.AR) {
-                                                "★ نشيد اليوم • تشغيل: $playText • ترتيب $orderText"
-                                            } else {
-                                                "★ Featured • Plays: $playText • #$orderText"
-                                            }
-                                        } else {
-                                            if (strings.language == AppLanguage.AR) {
-                                                "تشغيل: $playText • ترتيب $orderText"
-                                            } else {
-                                                "Plays: $playText • #$orderText"
-                                            }
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (song.featured) colors.yellow else colors.textSecondary,
-                                    )
-                                }
 
-                                IconButton(
-                                    onClick = {
-                                        onSaveSong(song.copy(featured = !song.featured), false) {}
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Button(
+                                            onClick = { showBulkPublishDialog = true },
+                                            enabled = selectedSongIds.isNotEmpty(),
+                                            colors = ButtonDefaults.buttonColors(containerColor = colors.turquoise, contentColor = NavyDeep),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("admin_bulk_publish_btn"),
+                                        ) {
+                                            Icon(Icons.Rounded.Publish, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(if (strings.language == AppLanguage.AR) "نشر" else "Publish", fontWeight = FontWeight.Bold)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showBulkMoveDialog = true },
+                                            enabled = selectedSongIds.isNotEmpty(),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("admin_bulk_move_btn"),
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = null, tint = colors.yellow, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(if (strings.language == AppLanguage.AR) "نقل" else "Move", color = colors.yellow)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showBulkEditDialog = true },
+                                            enabled = selectedSongIds.isNotEmpty(),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("admin_bulk_edit_btn"),
+                                        ) {
+                                            Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.purple, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(if (strings.language == AppLanguage.AR) "تعديل" else "Edit", color = colors.purple)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showBulkDeleteDialog = true },
+                                            enabled = selectedSongIds.isNotEmpty(),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("admin_bulk_delete_btn"),
+                                        ) {
+                                            Icon(Icons.Rounded.Delete, contentDescription = null, tint = colors.pink, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(if (strings.language == AppLanguage.AR) "حذف" else "Delete", color = colors.pink)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (filteredSongsList.isEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 32.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (strings.language == AppLanguage.AR) "لا توجد أناشيد مطابقة للبحث أو الفلتر" else "No matching nasheeds",
+                                    color = colors.textSecondary,
+                                )
+                            }
+                        }
+                    } else {
+                        itemsIndexed(filteredSongsList, key = { _, item -> item.id }) { index, song ->
+                            val isSelected = song.id in selectedSongIds
+                            val isDragging = draggingSongId == song.id
+                            val thumbUrl = song.effectiveThumbnailUrl
+
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = if (isSelected) colors.yellow.copy(alpha = 0.14f) else colors.cardBackground,
+                                shadowElevation = if (isDragging) 10.dp else 1.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .zIndex(if (isDragging) 5f else 0f)
+                                    .graphicsLayer {
+                                        translationY = if (isDragging) dragOffsetY else 0f
+                                        if (isDragging) {
+                                            scaleX = 1.02f
+                                            scaleY = 1.02f
+                                        }
+                                    }
+                                    .clickable(enabled = multiSelectMode) {
+                                        selectedSongIds = if (isSelected) selectedSongIds - song.id else selectedSongIds + song.id
                                     },
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 4.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = if (song.featured) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                                        contentDescription = strings.songOfDay,
-                                        tint = if (song.featured) colors.yellow else colors.textSecondary,
-                                    )
-                                }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        if (multiSelectMode) {
+                                            Checkbox(
+                                                checked = isSelected,
+                                                onCheckedChange = {
+                                                    selectedSongIds = if (it) selectedSongIds + song.id else selectedSongIds - song.id
+                                                },
+                                            )
+                                        } else if (canDragReorder) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(40.dp, 52.dp)
+                                                    .pointerInput(song.id, localOrderedSongs.size) {
+                                                        detectDragGestures(
+                                                            onDragStart = {
+                                                                draggingSongId = song.id
+                                                                dragOffsetY = 0f
+                                                            },
+                                                            onDragEnd = {
+                                                                val finalOrder = localOrderedSongs
+                                                                draggingSongId = null
+                                                                dragOffsetY = 0f
+                                                                if (finalOrder.isNotEmpty()) {
+                                                                    onReorderSongs(finalOrder)
+                                                                }
+                                                            },
+                                                            onDragCancel = {
+                                                                draggingSongId = null
+                                                                dragOffsetY = 0f
+                                                            },
+                                                            onDrag = { change, dragAmount ->
+                                                                change.consume()
+                                                                dragOffsetY += dragAmount.y
+                                                                val curIdx = localOrderedSongs.indexOfFirst { it.id == song.id }
+                                                                if (curIdx != -1) {
+                                                                    if (dragOffsetY > dragStepPx && curIdx < localOrderedSongs.lastIndex) {
+                                                                        val mutable = localOrderedSongs.toMutableList()
+                                                                        val moved = mutable.removeAt(curIdx)
+                                                                        mutable.add(curIdx + 1, moved)
+                                                                        localOrderedSongs = mutable
+                                                                        dragOffsetY -= dragStepPx
+                                                                    } else if (dragOffsetY < -dragStepPx && curIdx > 0) {
+                                                                        val mutable = localOrderedSongs.toMutableList()
+                                                                        val moved = mutable.removeAt(curIdx)
+                                                                        mutable.add(curIdx - 1, moved)
+                                                                        localOrderedSongs = mutable
+                                                                        dragOffsetY += dragStepPx
+                                                                    }
+                                                                }
+                                                            },
+                                                        )
+                                                    },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DragHandle,
+                                                    contentDescription = if (strings.language == AppLanguage.AR) "اسحب لإعادة الترتيب" else "Drag to reorder",
+                                                    tint = colors.textSecondary,
+                                                )
+                                            }
+                                        }
 
-                                IconButton(
-                                    onClick = {
-                                        onClearYouTubeMeta()
-                                        isNewSong = false
-                                        editingSong = song
-                                    },
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Edit,
-                                        contentDescription = "Edit",
-                                        tint = colors.turquoise,
-                                    )
-                                }
+                                        // Thumbnail
+                                        Box(
+                                            modifier = Modifier
+                                                .width(74.dp)
+                                                .height(54.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (song.isAudioFile) colors.purple.copy(alpha = 0.25f) else colors.cardElevated),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (thumbUrl.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = thumbUrl,
+                                                    contentDescription = song.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.matchParentSize(),
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = if (song.isAudioFile) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
+                                                    contentDescription = null,
+                                                    tint = if (song.isAudioFile) colors.purple else colors.textSecondary,
+                                                )
+                                            }
+                                        }
 
-                                IconButton(onClick = { onDeleteSong(song.id) }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Delete,
-                                        contentDescription = "Delete",
-                                        tint = colors.pink,
-                                    )
+                                        Spacer(modifier = Modifier.width(10.dp))
+
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            // Full multi-line title with NO truncation
+                                            Text(
+                                                text = song.title,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.textPrimary,
+                                                softWrap = true,
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = if (song.published) colors.turquoise else colors.pink,
+                                                ) {
+                                                    Text(
+                                                        text = if (song.published) {
+                                                            if (strings.language == AppLanguage.AR) "منشور" else "Live"
+                                                        } else {
+                                                            if (strings.language == AppLanguage.AR) "مسودة" else "Draft"
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (song.published) NavyDeep else Color.White,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                                if (song.isAudioFile) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(50),
+                                                        color = colors.purple.copy(alpha = 0.25f),
+                                                    ) {
+                                                        Text(
+                                                            text = strings.audioBadge,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = colors.purple,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                        )
+                                                    }
+                                                }
+                                                categoryById[song.categoryId]?.let { cat ->
+                                                    Text(
+                                                        text = cat.name,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = colors.turquoise,
+                                                    )
+                                                }
+                                            }
+                                            val playText = formatLocalizedDigits(song.playCount.toString(), strings.language)
+                                            val orderText = formatLocalizedDigits(song.sortOrder.toString(), strings.language)
+                                            Text(
+                                                text = if (song.featured) {
+                                                    if (strings.language == AppLanguage.AR) {
+                                                        "★ نشيد اليوم • تشغيل: $playText • ترتيب $orderText"
+                                                    } else {
+                                                        "★ Featured • Plays: $playText • #$orderText"
+                                                    }
+                                                } else {
+                                                    if (strings.language == AppLanguage.AR) {
+                                                        "تشغيل: $playText • ترتيب $orderText"
+                                                    } else {
+                                                        "Plays: $playText • #$orderText"
+                                                    }
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (song.featured) colors.yellow else colors.textSecondary,
+                                            )
+                                        }
+                                    }
+
+                                    // Bottom row of actions so narrow screens never squeeze titles
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (canDragReorder && index > 0) {
+                                            IconButton(
+                                                onClick = {
+                                                    val mutable = localOrderedSongs.toMutableList()
+                                                    val moved = mutable.removeAt(index)
+                                                    mutable.add(index - 1, moved)
+                                                    localOrderedSongs = mutable
+                                                    onReorderSongs(mutable)
+                                                },
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ArrowUpward,
+                                                    contentDescription = null,
+                                                    tint = colors.textSecondary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                        if (canDragReorder && index < filteredSongsList.lastIndex) {
+                                            IconButton(
+                                                onClick = {
+                                                    val mutable = localOrderedSongs.toMutableList()
+                                                    val moved = mutable.removeAt(index)
+                                                    mutable.add(index + 1, moved)
+                                                    localOrderedSongs = mutable
+                                                    onReorderSongs(mutable)
+                                                },
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ArrowDownward,
+                                                    contentDescription = null,
+                                                    tint = colors.textSecondary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                onSaveSong(song.copy(featured = !song.featured), false) {}
+                                            },
+                                        ) {
+                                            Icon(
+                                                imageVector = if (song.featured) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                                contentDescription = strings.songOfDay,
+                                                tint = if (song.featured) colors.yellow else colors.textSecondary,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                onClearYouTubeMeta()
+                                                isNewSong = false
+                                                editingSong = song
+                                            },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Edit,
+                                                contentDescription = "Edit",
+                                                tint = colors.turquoise,
+                                            )
+                                        }
+                                        IconButton(onClick = { onDeleteSong(song.id) }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Delete,
+                                                contentDescription = "Delete",
+                                                tint = colors.pink,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -979,11 +1526,22 @@ fun AdminScreen(
     }
 
     if (showBatchImportDialog) {
-        BatchImportDialog(
+        YouTubePlaylistImportDialog(
             categories = catalog.categories,
-            isImporting = adminState.isImportingBatch,
-            onDismiss = { showBatchImportDialog = false },
-            onImportPlaylist = { url, catId ->
+            adminState = adminState,
+            initialSavedApiKey = remember { getSavedYouTubeApiKey() },
+            onSaveApiKey = onSaveYouTubeApiKey,
+            onClearApiKey = onClearYouTubeApiKey,
+            onFetchPlaylistPreview = onFetchPlaylistPreview,
+            onTogglePreviewItem = onTogglePreviewItem,
+            onSetAllPreviewSelected = onSetAllPreviewSelected,
+            onImportSelectedPreview = { catId ->
+                onImportSelectedPreview(catId) {
+                    showBatchImportDialog = false
+                }
+            },
+            onClearPreview = onClearPreview,
+            onImportRssPlaylist = { url, catId ->
                 onImportPlaylist(url, catId) {
                     showBatchImportDialog = false
                 }
@@ -991,6 +1549,65 @@ fun AdminScreen(
             onImportBatchLinks = { lines, catId ->
                 onImportBatchLinks(lines, catId) {
                     showBatchImportDialog = false
+                }
+            },
+            onDismiss = { showBatchImportDialog = false },
+        )
+    }
+
+    if (showBulkPublishDialog) {
+        BulkPublishConfirmDialog(
+            selectedCount = selectedSongIds.size,
+            onDismiss = { showBulkPublishDialog = false },
+            onConfirm = { confirmedNoMusic ->
+                onBulkPublishSongs(selectedSongIds, confirmedNoMusic) {
+                    showBulkPublishDialog = false
+                    selectedSongIds = emptySet()
+                    multiSelectMode = false
+                }
+            },
+        )
+    }
+
+    if (showBulkMoveDialog) {
+        BulkMoveCategoryDialog(
+            selectedCount = selectedSongIds.size,
+            categories = catalog.categories,
+            onDismiss = { showBulkMoveDialog = false },
+            onMove = { targetCatId ->
+                onBulkMoveSongs(selectedSongIds, targetCatId) {
+                    showBulkMoveDialog = false
+                    selectedSongIds = emptySet()
+                    multiSelectMode = false
+                }
+            },
+        )
+    }
+
+    if (showBulkEditDialog) {
+        BulkEditSongsDialog(
+            selectedCount = selectedSongIds.size,
+            categories = catalog.categories,
+            onDismiss = { showBulkEditDialog = false },
+            onApply = { catId, kw, perm, setNoMusic, setDraft ->
+                onBulkEditSongs(selectedSongIds, catId, kw, perm, setNoMusic, setDraft) {
+                    showBulkEditDialog = false
+                    selectedSongIds = emptySet()
+                    multiSelectMode = false
+                }
+            },
+        )
+    }
+
+    if (showBulkDeleteDialog) {
+        BulkDeleteConfirmDialog(
+            selectedCount = selectedSongIds.size,
+            onDismiss = { showBulkDeleteDialog = false },
+            onConfirm = {
+                onBulkDeleteSongs(selectedSongIds) {
+                    showBulkDeleteDialog = false
+                    selectedSongIds = emptySet()
+                    multiSelectMode = false
                 }
             },
         )

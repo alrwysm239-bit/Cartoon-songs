@@ -104,6 +104,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
     val playerState by viewModel.playerState.collectAsStateWithLifecycle()
     val adminState by viewModel.adminState.collectAsStateWithLifecycle()
     val favoriteIds by viewModel.favoriteIds.collectAsStateWithLifecycle()
+    val listenLaterIds by viewModel.listenLaterIds.collectAsStateWithLifecycle()
     val recentIds by viewModel.recentIds.collectAsStateWithLifecycle()
     val playCounts by viewModel.playCounts.collectAsStateWithLifecycle()
     val playbackPositions by viewModel.playbackPositions.collectAsStateWithLifecycle()
@@ -321,6 +322,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 playbackPositions = playbackPositions,
                                 lastPlayedSongId = lastPlayedSongId,
                                 favoriteIds = favoriteIds,
+                                listenLaterIds = listenLaterIds,
                                 playlists = playlists,
                                 kidProfile = kidProfile,
                                 quizProgress = quizProgress,
@@ -340,6 +342,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                     navController.navigate(AppRoutes.PLAYER)
                                 },
                                 onToggleFavorite = { viewModel.toggleFavorite(it) },
+                                onToggleListenLater = { viewModel.toggleListenLater(it) },
                                 onAddSongToPlaylist = { plId, songId ->
                                     viewModel.addSongToPlaylist(plId, songId)
                                 },
@@ -384,6 +387,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                     playCounts = playCounts,
                                     playbackPositions = playbackPositions,
                                     favoriteIds = favoriteIds,
+                                    listenLaterIds = listenLaterIds,
                                     playlists = playlists,
                                     downloadedAudioIds = downloadedAudioIds,
                                     audioDownloadProgress = audioDownloadProgress,
@@ -401,6 +405,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                         }
                                     },
                                     onToggleFavorite = { viewModel.toggleFavorite(it) },
+                                    onToggleListenLater = { viewModel.toggleListenLater(it) },
                                     onAddSongToPlaylist = { plId, songId ->
                                         viewModel.addSongToPlaylist(plId, songId)
                                     },
@@ -440,6 +445,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 playerState = playerState,
                                 categoryName = catName,
                                 isFavorite = currentSong?.id in favoriteIds,
+                                isInListenLater = currentSong?.id in listenLaterIds,
                                 isDailyLimitReached = isDailyLimitReached,
                                 dailyLimitMinutes = settings.dailyLimitMinutes,
                                 isBedtimeActive = isBedtimeActive,
@@ -457,6 +463,9 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 onSetFullscreen = { viewModel.setFullscreen(it) },
                                 onToggleFavorite = {
                                     currentSong?.let { viewModel.toggleFavorite(it.id) }
+                                },
+                                onToggleListenLater = {
+                                    currentSong?.let { viewModel.toggleListenLater(it.id) }
                                 },
                                 onSetSleepTimer = { viewModel.setSleepTimerMinutes(it) },
                                 onSetPlaybackSpeed = { viewModel.setPlaybackSpeed(it) },
@@ -507,6 +516,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 categories = visibleCategories,
                                 songs = visibleSongs,
                                 favoriteIds = favoriteIds,
+                                listenLaterIds = listenLaterIds,
                                 playlists = playlists,
                                 playbackPositions = playbackPositions,
                                 playCounts = playCounts,
@@ -518,6 +528,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                     navController.navigate(AppRoutes.PLAYER)
                                 },
                                 onToggleFavorite = { viewModel.toggleFavorite(it) },
+                                onToggleListenLater = { viewModel.toggleListenLater(it) },
                                 onAddSongToPlaylist = { plId, songId ->
                                     viewModel.addSongToPlaylist(plId, songId)
                                 },
@@ -534,6 +545,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 categories = visibleCategories,
                                 allSongs = visibleSongs,
                                 favoriteIds = favoriteIds,
+                                listenLaterIds = listenLaterIds,
                                 playlists = playlists,
                                 playbackPositions = playbackPositions,
                                 downloadedAudioIds = downloadedAudioIds,
@@ -544,6 +556,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                     navController.navigate(AppRoutes.PLAYER)
                                 },
                                 onToggleFavorite = { viewModel.toggleFavorite(it) },
+                                onToggleListenLater = { viewModel.toggleListenLater(it) },
                                 onCreatePlaylist = { viewModel.createPlaylist(it) },
                                 onRenamePlaylist = { id, newName ->
                                     viewModel.renamePlaylist(id, newName)
@@ -647,6 +660,31 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 onImportBatchLinks = { raw, catId, onDone ->
                                     viewModel.importBatchLinksAsDrafts(raw, catId, onDone)
                                 },
+                                getSavedYouTubeApiKey = { viewModel.getSavedYouTubeApiKey() },
+                                onSaveYouTubeApiKey = { viewModel.saveYouTubeApiKey(it) },
+                                onClearYouTubeApiKey = { viewModel.clearYouTubeApiKey() },
+                                onFetchPlaylistPreview = { url, key ->
+                                    viewModel.fetchPlaylistPreviewWithApiKey(url, key)
+                                },
+                                onTogglePreviewItem = { viewModel.togglePlaylistPreviewSelection(it) },
+                                onSetAllPreviewSelected = { viewModel.setAllPlaylistPreviewSelected(it) },
+                                onImportSelectedPreview = { catId, onDone ->
+                                    viewModel.importSelectedPlaylistDrafts(catId, onDone)
+                                },
+                                onClearPreview = { viewModel.clearPlaylistPreview() },
+                                onBulkPublishSongs = { ids, confirmNoMusic, onDone ->
+                                    viewModel.bulkPublishSongsAdmin(ids, confirmNoMusic, onDone)
+                                },
+                                onBulkMoveSongs = { ids, catId, onDone ->
+                                    viewModel.bulkMoveSongsAdmin(ids, catId, onDone)
+                                },
+                                onBulkEditSongs = { ids, catId, kw, perm, setNoMusic, setDraft, onDone ->
+                                    viewModel.bulkEditSongsAdmin(ids, catId, kw, perm, setNoMusic, setDraft, onDone)
+                                },
+                                onBulkDeleteSongs = { ids, onDone ->
+                                    viewModel.bulkDeleteSongsAdmin(ids, onDone)
+                                },
+                                onReorderSongs = { viewModel.reorderSongsAdmin(it) },
                                 onSaveAnnouncement = { ann, isNew, onDone ->
                                     viewModel.saveAnnouncementAdmin(ann, isNew, onDone)
                                 },

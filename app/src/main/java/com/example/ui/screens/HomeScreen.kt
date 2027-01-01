@@ -87,6 +87,7 @@ fun HomeScreen(
     playbackPositions: Map<String, Float>,
     lastPlayedSongId: String?,
     favoriteIds: List<String>,
+    listenLaterIds: List<String> = emptyList(),
     playlists: List<UserPlaylist>,
     kidProfile: KidProfile,
     quizProgress: QuizProgress,
@@ -100,6 +101,7 @@ fun HomeScreen(
     onCategoryClick: (Category) -> Unit,
     onPlaySong: (Song, List<Song>) -> Unit,
     onToggleFavorite: (String) -> Unit,
+    onToggleListenLater: (String) -> Unit = {},
     onAddSongToPlaylist: (String, String) -> Unit,
     onCreatePlaylistWithSong: (String, String) -> Unit,
     onToggleDownloadAudio: (Song) -> Unit = {},
@@ -641,11 +643,13 @@ fun HomeScreen(
                         badgeColor = badgePalette[index % badgePalette.size],
                         categoryName = categoryById[song.categoryId]?.name,
                         isFavorite = song.id in favoriteIds,
+                        isInListenLater = song.id in listenLaterIds,
                         savedPositionSeconds = playbackPositions[song.id] ?: 0f,
                         isDownloaded = song.id in downloadedAudioIds,
                         downloadProgress = audioDownloadProgress[song.id],
                         onPlay = { onPlaySong(song, recentSongs) },
                         onToggleFavorite = { onToggleFavorite(song.id) },
+                        onToggleListenLater = { onToggleListenLater(song.id) },
                         onAddToPlaylist = { playlistTargetSong = song },
                         onToggleDownload = if (song.isAudioFile) {
                             { onToggleDownloadAudio(song) }
@@ -672,11 +676,13 @@ fun HomeScreen(
                         badgeColor = badgePalette[(index + 2) % badgePalette.size],
                         categoryName = categoryById[song.categoryId]?.name,
                         isFavorite = song.id in favoriteIds,
+                        isInListenLater = song.id in listenLaterIds,
                         savedPositionSeconds = playbackPositions[song.id] ?: 0f,
                         isDownloaded = song.id in downloadedAudioIds,
                         downloadProgress = audioDownloadProgress[song.id],
                         onPlay = { onPlaySong(song, mostPlayedSongs) },
                         onToggleFavorite = { onToggleFavorite(song.id) },
+                        onToggleListenLater = { onToggleListenLater(song.id) },
                         onAddToPlaylist = { playlistTargetSong = song },
                         onToggleDownload = if (song.isAudioFile) {
                             { onToggleDownloadAudio(song) }
@@ -703,11 +709,13 @@ fun HomeScreen(
                         badgeColor = badgePalette[(index + 1) % badgePalette.size],
                         categoryName = categoryById[song.categoryId]?.name,
                         isFavorite = song.id in favoriteIds,
+                        isInListenLater = song.id in listenLaterIds,
                         savedPositionSeconds = playbackPositions[song.id] ?: 0f,
                         isDownloaded = song.id in downloadedAudioIds,
                         downloadProgress = audioDownloadProgress[song.id],
                         onPlay = { onPlaySong(song, newestSongs) },
                         onToggleFavorite = { onToggleFavorite(song.id) },
+                        onToggleListenLater = { onToggleListenLater(song.id) },
                         onAddToPlaylist = { playlistTargetSong = song },
                         onToggleDownload = if (song.isAudioFile) {
                             { onToggleDownloadAudio(song) }
@@ -771,11 +779,13 @@ fun HomeScreen(
                         badgeColor = badgePalette[(index + 3) % badgePalette.size],
                         categoryName = categoryById[song.categoryId]?.name,
                         isFavorite = song.id in favoriteIds,
+                        isInListenLater = song.id in listenLaterIds,
                         savedPositionSeconds = playbackPositions[song.id] ?: 0f,
                         isDownloaded = song.id in downloadedAudioIds,
                         downloadProgress = audioDownloadProgress[song.id],
                         onPlay = { onPlaySong(song, browseSortedSongs) },
                         onToggleFavorite = { onToggleFavorite(song.id) },
+                        onToggleListenLater = { onToggleListenLater(song.id) },
                         onAddToPlaylist = { playlistTargetSong = song },
                         onToggleDownload = if (song.isAudioFile) {
                             { onToggleDownloadAudio(song) }

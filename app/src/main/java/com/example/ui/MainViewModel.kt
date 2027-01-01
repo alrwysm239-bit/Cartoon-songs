@@ -16,6 +16,7 @@ import androidx.media3.session.SessionToken
 import com.example.BuildConfig
 import com.example.data.local.AudioDownloadManager
 import com.example.data.local.LocalStorageRepository
+import com.example.data.local.SecureKeyStore
 import com.example.data.model.AdminSession
 import com.example.data.model.AppAnnouncement
 import com.example.data.model.AppColorTheme
@@ -35,11 +36,13 @@ import com.example.data.model.UserPlaylist
 import com.example.data.network.AppUpdateInfo
 import com.example.data.network.AppUpdater
 import com.example.data.network.NetworkMonitor
+import com.example.data.network.PlaylistPreviewItem
 import com.example.data.network.SupabaseRepository
 import com.example.data.network.UpdateCheckResult
 import com.example.data.network.YouTubeHelper
 import com.example.data.network.YouTubeOEmbedInfo
 import com.example.media.AnasheedAudioService
+import org.json.JSONObject
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -116,6 +119,13 @@ data class AdminUiState(
     val statusMessage: String? = null,
     val fetchedYouTubeMeta: YouTubeOEmbedInfo? = null,
     val uploadedAudio: SupabaseRepository.UploadedAudioResult? = null,
+    val hasSavedYouTubeApiKey: Boolean = false,
+    val isFetchingPlaylistPreview: Boolean = false,
+    val playlistPreviewItems: List<PlaylistPreviewItem> = emptyList(),
+    val playlistPreviewError: String? = null,
+    val playlistSkippedPrivateOrDeleted: Int = 0,
+    val playlistDuplicateCount: Int = 0,
+    val playlistPagesFetched: Int = 0,
 )
 
 enum class UpdateDownloadStage {
@@ -142,6 +152,7 @@ data class AppUpdateUiState(
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val localRepo = LocalStorageRepository(application)
+    private val secureKeyStore = SecureKeyStore(application)
     private val audioDownloadManager = AudioDownloadManager(application)
     private val supabaseRepo = SupabaseRepository()
     private val networkMonitor = NetworkMonitor(application)
@@ -152,7 +163,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _playerState = MutableStateFlow(PlayerUiState())
     val playerState: StateFlow<PlayerUiState> = _playerState.asStateFlow()
 
-    private val _adminState = MutableStateFlow(AdminUiState())
+    private val _adminState = MutableStateFlow(
+        AdminUiState(hasSavedYouTubeApiKey = secureKeyStore.hasYouTubeApiKey()),
+    )
     val adminState: StateFlow<AdminUiState> = _adminState.asStateFlow()
 
     private val _updateState = MutableStateFlow(AppUpdateUiState())
@@ -164,6 +177,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _bedtimeOverrideActive = MutableStateFlow(false)
 
     val favoriteIds: StateFlow<List<String>> = localRepo.favoriteIdsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val listenLaterIds: StateFlow<List<String>> = localRepo.listenLaterIdsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val recentIds: StateFlow<List<String>> = localRepo.recentIdsFlow
@@ -443,6 +459,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val transitionedId = mediaItem?.mediaId ?: return
+                val curQueue = _playerState.value.queue
+                val matchedIdx = curQueue.indexOfFirst { it.id == transitionedId }
+                val matchedSong = curQueue.getOrNull(matchedIdx) ?: return
+                if (matchedSong.isAudioFile && _playerState.value.currentSong?.id != matchedSong.id) {
+                    _playerState.update {
+                        it.copy(
+                            currentSong = matchedSong,
+                            currentIndex = matchedIdx,
+                            currentSeconds = 0f,
+                            initialSeekSeconds = 0f,
+                            durationSeconds = matchedSong.localDurationSeconds.toFloat().coerceAtLeast(1f),
+                            playerError = null,
+                        )
+                    }
+                    viewModelScope.launch {
+                        localRepo.recordPlayed(matchedSong.id)
+                        supabaseRepo.incrementSongPlay(matchedSong.id)
+                    }
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 if (_playerState.value.currentSong?.isAudioFile != true) return
                 _playerState.update {
@@ -549,25 +588,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            val catName = _catalogState.value.categories.firstOrNull { it.id == song.categoryId }?.name
-            val metadataBuilder = MediaMetadata.Builder()
-                .setTitle(song.title)
-                .setArtist(catName ?: "بدون موسيقى")
-            if (song.effectiveThumbnailUrl.isNotBlank()) {
-                runCatching { Uri.parse(song.effectiveThumbnailUrl) }.getOrNull()?.let { artUri ->
-                    metadataBuilder.setArtworkUri(artUri)
+            val categoriesById = _catalogState.value.categories.associateBy { it.id }
+            val audioQueuePairs = effectiveQueue.filter { it.isAudioFile }.mapNotNull { candidate ->
+                val uri = audioDownloadManager.getPlayableUri(candidate.id, candidate.audioUrl) ?: return@mapNotNull null
+                val meta = MediaMetadata.Builder()
+                    .setTitle(candidate.title)
+                    .setArtist(categoriesById[candidate.categoryId]?.name ?: "بدون موسيقى")
+                if (candidate.effectiveThumbnailUrl.isNotBlank()) {
+                    runCatching { Uri.parse(candidate.effectiveThumbnailUrl) }.getOrNull()?.let { artUri ->
+                        meta.setArtworkUri(artUri)
+                    }
                 }
+                candidate.id to MediaItem.Builder()
+                    .setMediaId(candidate.id)
+                    .setUri(uri)
+                    .setMediaMetadata(meta.build())
+                    .build()
             }
-            val mediaItem = MediaItem.Builder()
-                .setMediaId(song.id)
-                .setUri(playableUri)
-                .setMediaMetadata(metadataBuilder.build())
-                .build()
+            val startAudioIdx = audioQueuePairs.indexOfFirst { it.first == song.id }.coerceAtLeast(0)
+            val mediaItems = if (audioQueuePairs.isNotEmpty()) {
+                audioQueuePairs.map { it.second }
+            } else {
+                val catName = categoriesById[song.categoryId]?.name
+                val metadataBuilder = MediaMetadata.Builder()
+                    .setTitle(song.title)
+                    .setArtist(catName ?: "بدون موسيقى")
+                if (song.effectiveThumbnailUrl.isNotBlank()) {
+                    runCatching { Uri.parse(song.effectiveThumbnailUrl) }.getOrNull()?.let { artUri ->
+                        metadataBuilder.setArtworkUri(artUri)
+                    }
+                }
+                listOf(
+                    MediaItem.Builder()
+                        .setMediaId(song.id)
+                        .setUri(playableUri)
+                        .setMediaMetadata(metadataBuilder.build())
+                        .build(),
+                )
+            }
 
             withAudioController { controller ->
                 controller.volume = _playerState.value.volumeFraction
                 controller.playbackParameters = PlaybackParameters(_playerState.value.playbackSpeed)
-                controller.setMediaItem(mediaItem, (savedPosition * 1000L).toLong())
+                controller.setMediaItems(mediaItems, startAudioIdx, (savedPosition * 1000L).toLong())
                 controller.prepare()
                 controller.play()
                 startAudioProgressPolling()
@@ -937,6 +1000,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleListenLater(songId: String) {
+        viewModelScope.launch {
+            val wasInList = songId in listenLaterIds.value
+            localRepo.toggleListenLater(songId)
+            showMessage(
+                if (wasInList) "تمت الإزالة من «استمع لاحقاً»" else "تمت الإضافة إلى «استمع لاحقاً»",
+            )
+        }
+    }
+
     fun createPlaylist(name: String, initialSongId: String? = null) {
         val clean = name.trim()
         if (clean.isEmpty()) return
@@ -1169,7 +1242,158 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun signOutAdmin() {
-        _adminState.update { AdminUiState() }
+        _adminState.update {
+            AdminUiState(hasSavedYouTubeApiKey = secureKeyStore.hasYouTubeApiKey())
+        }
+    }
+
+    // --- Encrypted Device-Only YouTube Data API v3 Key ---
+
+    fun getSavedYouTubeApiKey(): String = secureKeyStore.loadYouTubeApiKey()
+
+    fun saveYouTubeApiKey(rawKey: String) {
+        val ok = secureKeyStore.saveYouTubeApiKey(rawKey)
+        val hasKey = secureKeyStore.hasYouTubeApiKey()
+        _adminState.update {
+            it.copy(
+                hasSavedYouTubeApiKey = hasKey,
+                statusMessage = when {
+                    !ok -> "تعذر حفظ مفتاح API مشفراً على الجهاز"
+                    hasKey -> "تم حفظ مفتاح YouTube API مشفراً على جهازك فقط"
+                    else -> "تم مسح مفتاح YouTube API من الجهاز"
+                },
+            )
+        }
+    }
+
+    fun clearYouTubeApiKey() {
+        secureKeyStore.clearYouTubeApiKey()
+        _adminState.update {
+            it.copy(
+                hasSavedYouTubeApiKey = false,
+                statusMessage = "تم مسح مفتاح YouTube API من الجهاز",
+            )
+        }
+    }
+
+    // --- YouTube Data API v3 Playlist Preview & Import ---
+
+    fun fetchPlaylistPreviewWithApiKey(playlistUrlOrId: String, apiKeyInput: String) {
+        viewModelScope.launch {
+            val keyToUse = apiKeyInput.trim().ifBlank { secureKeyStore.loadYouTubeApiKey() }
+            if (keyToUse.isBlank()) {
+                _adminState.update {
+                    it.copy(
+                        playlistPreviewError = "يرجى إدخال مفتاح YouTube Data API v3 أولاً (يُحفظ مشفراً على جهازك فقط)",
+                    )
+                }
+                return@launch
+            }
+            if (apiKeyInput.isNotBlank()) {
+                secureKeyStore.saveYouTubeApiKey(keyToUse)
+            }
+            _adminState.update {
+                it.copy(
+                    hasSavedYouTubeApiKey = secureKeyStore.hasYouTubeApiKey(),
+                    isFetchingPlaylistPreview = true,
+                    playlistPreviewError = null,
+                    playlistPreviewItems = emptyList(),
+                    playlistSkippedPrivateOrDeleted = 0,
+                    playlistDuplicateCount = 0,
+                    playlistPagesFetched = 0,
+                )
+            }
+            val existingIds = _catalogState.value.allAdminSongs
+                .map { it.youtubeId }
+                .filter { it.isNotBlank() }
+                .toSet()
+
+            val result = YouTubeHelper.fetchPlaylistItemsWithApiKey(
+                playlistUrlOrId = playlistUrlOrId,
+                apiKey = keyToUse,
+                existingVideoIds = existingIds,
+            )
+            if (result.isSuccess) {
+                val data = result.getOrThrow()
+                _adminState.update {
+                    it.copy(
+                        isFetchingPlaylistPreview = false,
+                        playlistPreviewItems = data.items,
+                        playlistSkippedPrivateOrDeleted = data.skippedPrivateOrDeletedCount,
+                        playlistDuplicateCount = data.duplicateCount,
+                        playlistPagesFetched = data.pagesFetched,
+                        playlistPreviewError = if (data.items.isEmpty()) {
+                            "لم يتم العثور على مقاطع صالحة في قائمة التشغيل"
+                        } else {
+                            null
+                        },
+                    )
+                }
+            } else {
+                _adminState.update {
+                    it.copy(
+                        isFetchingPlaylistPreview = false,
+                        playlistPreviewError = result.exceptionOrNull()?.message ?: "تعذر جلب قائمة التشغيل",
+                    )
+                }
+            }
+        }
+    }
+
+    fun togglePlaylistPreviewSelection(videoId: String) {
+        _adminState.update { state ->
+            state.copy(
+                playlistPreviewItems = state.playlistPreviewItems.map { item ->
+                    if (item.info.videoId == videoId && !item.isDuplicate) {
+                        item.copy(selected = !item.selected)
+                    } else {
+                        item
+                    }
+                },
+            )
+        }
+    }
+
+    fun setAllPlaylistPreviewSelected(selected: Boolean) {
+        _adminState.update { state ->
+            state.copy(
+                playlistPreviewItems = state.playlistPreviewItems.map { item ->
+                    if (item.isDuplicate) item else item.copy(selected = selected)
+                },
+            )
+        }
+    }
+
+    fun clearPlaylistPreview() {
+        _adminState.update {
+            it.copy(
+                playlistPreviewItems = emptyList(),
+                playlistPreviewError = null,
+                playlistSkippedPrivateOrDeleted = 0,
+                playlistDuplicateCount = 0,
+                playlistPagesFetched = 0,
+            )
+        }
+    }
+
+    fun importSelectedPlaylistDrafts(categoryId: String?, onDone: () -> Unit) {
+        viewModelScope.launch {
+            val session = _adminState.value.session ?: return@launch
+            val selectedEntries = _adminState.value.playlistPreviewItems
+                .filter { it.selected && !it.isDuplicate }
+                .map { it.info }
+            if (selectedEntries.isEmpty()) {
+                _adminState.update {
+                    it.copy(playlistPreviewError = "يرجى تحديد مقطع واحد على الأقل غير مكرر")
+                }
+                return@launch
+            }
+            _adminState.update { it.copy(isImportingBatch = true, statusMessage = null) }
+            insertImportedDrafts(session.accessToken, selectedEntries, categoryId) {
+                clearPlaylistPreview()
+                onDone()
+            }
+        }
     }
 
     fun loadAdminDashboardData(accessToken: String) {
@@ -1366,6 +1590,179 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 showMessage("تم حذف النشيد")
             } else {
                 showMessage(result.exceptionOrNull()?.message ?: "تعذر الحذف")
+            }
+        }
+    }
+
+    // --- Bulk Admin Actions & Drag-and-Drop Reorder ---
+
+    fun bulkPublishSongsAdmin(
+        songIds: Set<String>,
+        confirmedNoMusic: Boolean,
+        onDone: () -> Unit,
+    ) {
+        if (!confirmedNoMusic) {
+            _adminState.update {
+                it.copy(statusMessage = "يجب تأكيد أن جميع الأناشيد المحددة بدون موسيقى قبل النشر الجماعي")
+            }
+            return
+        }
+        if (songIds.isEmpty()) return
+        viewModelScope.launch {
+            val session = _adminState.value.session ?: return@launch
+            _adminState.update { it.copy(isSaving = true, statusMessage = null) }
+            val fields = JSONObject()
+                .put("no_music", true)
+                .put("published", true)
+            val res = supabaseRepo.bulkUpdateSongsAdmin(session.accessToken, songIds.toList(), fields)
+            if (res.isSuccess) {
+                loadAdminDashboardData(session.accessToken)
+                _adminState.update {
+                    it.copy(
+                        isSaving = false,
+                        statusMessage = "تم نشر ${songIds.size} نشيد بعد تأكيد الخلو من الموسيقى",
+                    )
+                }
+                onDone()
+            } else {
+                _adminState.update {
+                    it.copy(
+                        isSaving = false,
+                        statusMessage = res.exceptionOrNull()?.message ?: "تعذر النشر الجماعي",
+                    )
+                }
+            }
+        }
+    }
+
+    fun bulkMoveSongsAdmin(
+        songIds: Set<String>,
+        targetCategoryId: String?,
+        onDone: () -> Unit,
+    ) {
+        if (songIds.isEmpty()) return
+        viewModelScope.launch {
+            val session = _adminState.value.session ?: return@launch
+            _adminState.update { it.copy(isSaving = true, statusMessage = null) }
+            val fields = JSONObject().put(
+                "category_id",
+                targetCategoryId?.takeIf { it.isNotBlank() } ?: JSONObject.NULL,
+            )
+            val res = supabaseRepo.bulkUpdateSongsAdmin(session.accessToken, songIds.toList(), fields)
+            if (res.isSuccess) {
+                loadAdminDashboardData(session.accessToken)
+                _adminState.update {
+                    it.copy(
+                        isSaving = false,
+                        statusMessage = "تم نقل ${songIds.size} نشيد إلى القسم المحدد",
+                    )
+                }
+                onDone()
+            } else {
+                _adminState.update {
+                    it.copy(
+                        isSaving = false,
+                        statusMessage = res.exceptionOrNull()?.message ?: "تعذر النقل الجماعي",
+                    )
+                }
+            }
+        }
+    }
+
+    fun bulkEditSongsAdmin(
+        songIds: Set<String>,
+        categoryId: String?,
+        keywords: String?,
+        sourcePermission: String?,
+        setNoMusicTrue: Boolean,
+        setDraftOnly: Boolean,
+        onDone: () -> Unit,
+    ) {
+        if (songIds.isEmpty()) return
+        viewModelScope.launch {
+            val session = _adminState.value.session ?: return@launch
+            val fields = JSONObject()
+            if (!categoryId.isNullOrBlank()) fields.put("category_id", categoryId)
+            if (!keywords.isNullOrBlank()) fields.put("keywords", keywords.trim())
+            if (!sourcePermission.isNullOrBlank()) fields.put("source_permission", sourcePermission.trim())
+            if (setNoMusicTrue) fields.put("no_music", true)
+            if (setDraftOnly) fields.put("published", false)
+            if (fields.length() == 0) {
+                _adminState.update { it.copy(statusMessage = "لم يتم تغيير أي حقل للتعديل الجماعي") }
+                return@launch
+            }
+            _adminState.update { it.copy(isSaving = true, statusMessage = null) }
+            val res = supabaseRepo.bulkUpdateSongsAdmin(session.accessToken, songIds.toList(), fields)
+            if (res.isSuccess) {
+                loadAdminDashboardData(session.accessToken)
+                _adminState.update {
+                    it.copy(
+                        isSaving = false,
+                        statusMessage = "تم تعديل ${songIds.size} نشيد جماعياً",
+                    )
+                }
+                onDone()
+            } else {
+                _adminState.update {
+                    it.copy(
+                        isSaving = false,
+                        statusMessage = res.exceptionOrNull()?.message ?: "تعذر التعديل الجماعي",
+                    )
+                }
+            }
+        }
+    }
+
+    fun bulkDeleteSongsAdmin(songIds: Set<String>, onDone: () -> Unit) {
+        if (songIds.isEmpty()) return
+        viewModelScope.launch {
+            val session = _adminState.value.session ?: return@launch
+            val targets = _catalogState.value.allAdminSongs.filter { it.id in songIds }
+            if (targets.isEmpty()) return@launch
+            _adminState.update { it.copy(isSaving = true, statusMessage = null) }
+            val res = supabaseRepo.bulkDeleteSongsAdmin(session.accessToken, targets)
+            if (res.isSuccess) {
+                targets.forEach { audioDownloadManager.deleteDownload(it.id) }
+                loadAdminDashboardData(session.accessToken)
+                _adminState.update {
+                    it.copy(
+                        isSaving = false,
+                        statusMessage = "تم حذف ${targets.size} نشيد",
+                    )
+                }
+                onDone()
+            } else {
+                _adminState.update {
+                    it.copy(
+                        isSaving = false,
+                        statusMessage = res.exceptionOrNull()?.message ?: "تعذر الحذف الجماعي",
+                    )
+                }
+            }
+        }
+    }
+
+    fun reorderSongsAdmin(reorderedSongs: List<Song>) {
+        if (reorderedSongs.isEmpty()) return
+        val normalized = reorderedSongs.mapIndexed { idx, song -> song.copy(sortOrder = idx + 1) }
+        // Optimistic UI update
+        _catalogState.update { state ->
+            state.copy(
+                allAdminSongs = normalized,
+                publishedSongs = normalized.filter { it.published },
+            )
+        }
+        viewModelScope.launch {
+            val session = _adminState.value.session ?: return@launch
+            val orderPairs = normalized.map { it.id to it.sortOrder }
+            val res = supabaseRepo.updateSongsSortOrderAdmin(session.accessToken, orderPairs)
+            if (res.isSuccess) {
+                _adminState.update { it.copy(statusMessage = "تم حفظ ترتيب الأناشيد") }
+            } else {
+                _adminState.update {
+                    it.copy(statusMessage = res.exceptionOrNull()?.message ?: "تعذر حفظ الترتيب الجديد")
+                }
+                loadAdminDashboardData(session.accessToken)
             }
         }
     }
