@@ -13,13 +13,18 @@ import com.example.data.model.ReportItem
 import com.example.data.model.Song
 import com.example.data.model.StarterCatalog
 import com.example.data.model.UserPlaylist
+import com.example.BuildConfig
+import com.example.data.network.AppUpdateInfo
+import com.example.data.network.AppUpdater
 import com.example.data.network.NetworkMonitor
 import com.example.data.network.SupabaseRepository
+import com.example.data.network.UpdateCheckResult
 import com.example.data.network.YouTubeHelper
 import com.example.data.network.YouTubeOEmbedInfo
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import java.io.File
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,6 +84,28 @@ data class AdminUiState(
     val fetchedYouTubeMeta: YouTubeOEmbedInfo? = null,
 )
 
+enum class UpdateDownloadStage {
+    IDLE,
+    DOWNLOADING,
+    READY_TO_INSTALL,
+    NEEDS_INSTALL_PERMISSION,
+    ERROR,
+}
+
+data class AppUpdateUiState(
+    val isChecking: Boolean = false,
+    val availableUpdate: AppUpdateInfo? = null,
+    val showUpdateDialog: Boolean = false,
+    val downloadStage: UpdateDownloadStage = UpdateDownloadStage.IDLE,
+    val downloadProgress: Float = 0f,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val downloadedApkFile: File? = null,
+    val errorMessage: String? = null,
+    val settingsStatusMessage: String? = null,
+    val installLaunchNonce: Long = 0L,
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val localRepo = LocalStorageRepository(application)
     private val supabaseRepo = SupabaseRepository()
@@ -92,6 +119,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _adminState = MutableStateFlow(AdminUiState())
     val adminState: StateFlow<AdminUiState> = _adminState.asStateFlow()
+
+    private val _updateState = MutableStateFlow(AppUpdateUiState())
+    val updateState: StateFlow<AppUpdateUiState> = _updateState.asStateFlow()
 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
@@ -123,6 +153,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var sleepTimerJob: Job? = null
     private var watchTrackerJob: Job? = null
+    private var updateDownloadJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -132,6 +163,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         refreshCatalog()
         startWatchTimeTracker()
+        checkForUpdates(manual = false)
     }
 
     fun clearSnackbar() {
@@ -773,6 +805,228 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 showMessage(res.exceptionOrNull()?.message ?: "تعذر حذف البلاغ")
             }
+        }
+    }
+
+    // --- In-App GitHub Releases Updater ---
+
+    fun checkForUpdates(manual: Boolean) {
+        if (_updateState.value.isChecking) return
+        viewModelScope.launch {
+            _updateState.update {
+                it.copy(
+                    isChecking = true,
+                    settingsStatusMessage = if (manual) "جاري التحقق من التحديثات..." else it.settingsStatusMessage,
+                )
+            }
+            when (val result = AppUpdater.checkLatestRelease(networkMonitor)) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    _updateState.update {
+                        it.copy(
+                            isChecking = false,
+                            availableUpdate = result.update,
+                            showUpdateDialog = true,
+                            downloadStage = UpdateDownloadStage.IDLE,
+                            downloadProgress = 0f,
+                            downloadedBytes = 0L,
+                            totalBytes = result.update.apkSizeBytes,
+                            downloadedApkFile = null,
+                            errorMessage = null,
+                            settingsStatusMessage = "يتوفر تحديث جديد (${result.update.tagName})",
+                        )
+                    }
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    _updateState.update {
+                        it.copy(
+                            isChecking = false,
+                            settingsStatusMessage = "أنت تستخدم أحدث إصدار (${BuildConfig.VERSION_NAME})",
+                        )
+                    }
+                    if (manual) {
+                        showMessage("التطبيق محدّث إلى أحدث إصدار")
+                    }
+                }
+                UpdateCheckResult.Offline -> {
+                    _updateState.update {
+                        it.copy(
+                            isChecking = false,
+                            settingsStatusMessage = if (manual) "لا يوجد اتصال بالإنترنت" else it.settingsStatusMessage,
+                        )
+                    }
+                    if (manual) {
+                        showMessage("لا يوجد اتصال بالإنترنت، تعذر البحث عن تحديث")
+                    }
+                }
+                UpdateCheckResult.NotConfigured -> {
+                    _updateState.update {
+                        it.copy(
+                            isChecking = false,
+                            settingsStatusMessage = if (manual) "لم يتم ضبط مستودع التحديثات (UPDATE_REPO)" else null,
+                        )
+                    }
+                    if (manual) {
+                        showMessage("لم يتم ضبط مستودع التحديثات أثناء البناء")
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    _updateState.update {
+                        it.copy(
+                            isChecking = false,
+                            settingsStatusMessage = if (manual) result.message else it.settingsStatusMessage,
+                        )
+                    }
+                    if (manual) {
+                        showMessage(result.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun startUpdateDownload() {
+        val update = _updateState.value.availableUpdate ?: return
+        if (_updateState.value.downloadStage == UpdateDownloadStage.DOWNLOADING) return
+
+        val existingFile = _updateState.value.downloadedApkFile
+        if (existingFile != null && existingFile.exists() && existingFile.length() > 0L) {
+            proceedToInstallApk(existingFile)
+            return
+        }
+
+        if (!networkMonitor.isCurrentlyOnline()) {
+            _updateState.update {
+                it.copy(
+                    downloadStage = UpdateDownloadStage.ERROR,
+                    errorMessage = "لا يوجد اتصال بالإنترنت، تحقق من الشبكة وحاول مرة أخرى",
+                )
+            }
+            return
+        }
+
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            _updateState.update {
+                it.copy(
+                    downloadStage = UpdateDownloadStage.DOWNLOADING,
+                    downloadProgress = 0f,
+                    downloadedBytes = 0L,
+                    totalBytes = update.apkSizeBytes,
+                    errorMessage = null,
+                )
+            }
+
+            val result = AppUpdater.downloadApk(
+                context = getApplication(),
+                update = update,
+                networkMonitor = networkMonitor,
+            ) { progress, downloaded, total ->
+                _updateState.update { state ->
+                    state.copy(
+                        downloadProgress = progress,
+                        downloadedBytes = downloaded,
+                        totalBytes = total,
+                    )
+                }
+            }
+
+            if (result.isSuccess) {
+                val apkFile = result.getOrThrow()
+                proceedToInstallApk(apkFile)
+            } else {
+                val msg = result.exceptionOrNull()?.message ?: "تعذر تنزيل التحديث"
+                _updateState.update {
+                    it.copy(
+                        downloadStage = UpdateDownloadStage.ERROR,
+                        errorMessage = msg,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun proceedToInstallApk(apkFile: File) {
+        val ctx = getApplication<Application>()
+        if (AppUpdater.canRequestPackageInstalls(ctx)) {
+            _updateState.update {
+                it.copy(
+                    downloadedApkFile = apkFile,
+                    downloadStage = UpdateDownloadStage.READY_TO_INSTALL,
+                    downloadProgress = 1f,
+                    errorMessage = null,
+                    installLaunchNonce = it.installLaunchNonce + 1,
+                )
+            }
+        } else {
+            _updateState.update {
+                it.copy(
+                    downloadedApkFile = apkFile,
+                    downloadStage = UpdateDownloadStage.NEEDS_INSTALL_PERMISSION,
+                    downloadProgress = 1f,
+                    errorMessage = null,
+                )
+            }
+        }
+    }
+
+    fun onInstallPermissionReturned() {
+        val apkFile = _updateState.value.downloadedApkFile ?: return
+        val ctx = getApplication<Application>()
+        if (AppUpdater.canRequestPackageInstalls(ctx)) {
+            _updateState.update {
+                it.copy(
+                    downloadStage = UpdateDownloadStage.READY_TO_INSTALL,
+                    errorMessage = null,
+                    installLaunchNonce = it.installLaunchNonce + 1,
+                )
+            }
+        } else {
+            _updateState.update {
+                it.copy(
+                    downloadStage = UpdateDownloadStage.NEEDS_INSTALL_PERMISSION,
+                    errorMessage = "يرجى تفعيل إذن تثبيت التطبيقات من هذا المصدر للمتابعة",
+                )
+            }
+        }
+    }
+
+    fun triggerPendingInstallIfReady() {
+        val apkFile = _updateState.value.downloadedApkFile ?: return
+        if (!apkFile.exists()) {
+            _updateState.update {
+                it.copy(
+                    downloadedApkFile = null,
+                    downloadStage = UpdateDownloadStage.IDLE,
+                )
+            }
+            startUpdateDownload()
+            return
+        }
+        proceedToInstallApk(apkFile)
+    }
+
+    fun onApkInstallerLaunchFailed(message: String) {
+        _updateState.update {
+            it.copy(
+                downloadStage = UpdateDownloadStage.ERROR,
+                errorMessage = message,
+            )
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _updateState.update { state ->
+            state.copy(
+                showUpdateDialog = false,
+                downloadStage = if (state.downloadStage == UpdateDownloadStage.DOWNLOADING) {
+                    UpdateDownloadStage.IDLE
+                } else {
+                    state.downloadStage
+                },
+                errorMessage = null,
+            )
         }
     }
 }

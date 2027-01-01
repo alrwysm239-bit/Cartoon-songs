@@ -4,8 +4,10 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
@@ -30,8 +32,10 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.data.network.AppUpdater
 import com.example.ui.MainViewModel
 import com.example.ui.components.AnasheedBottomBar
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.BottomNavTab
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.ParentalGateDialog
@@ -76,6 +80,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
     val playCounts by viewModel.playCounts.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val isDailyLimitReached by viewModel.isDailyLimitReached.collectAsStateWithLifecycle()
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
 
@@ -89,6 +94,25 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
     }
 
     val context = LocalContext.current
+
+    val unknownSourcesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        viewModel.onInstallPermissionReturned()
+    }
+
+    LaunchedEffect(updateState.installLaunchNonce) {
+        val nonce = updateState.installLaunchNonce
+        val apkFile = updateState.downloadedApkFile
+        if (nonce > 0L && apkFile != null && apkFile.exists()) {
+            AppUpdater.installApk(context, apkFile).onFailure { err ->
+                viewModel.onApkInstallerLaunchFailed(
+                    err.message ?: "تعذر فتح مثبّت التطبيق",
+                )
+            }
+        }
+    }
+
     var pendingParentalAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var parentalGateTitle by remember { mutableStateOf("قفل الوالدين") }
     val unlockedActionChannel = remember {
@@ -375,12 +399,14 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                 composable(AppRoutes.SETTINGS) {
                     SettingsScreen(
                         settings = settings,
+                        updateState = updateState,
                         isSupabaseConfigured = viewModel.isSupabaseConfigured,
                         onSetDarkTheme = { viewModel.setThemeDark(it) },
                         onSetFontScale = { viewModel.setFontScale(it) },
                         onSetDailyLimitMinutes = { viewModel.setDailyLimitMinutes(it) },
                         onResetTodayWatchTime = { viewModel.resetTodayWatchTime() },
                         onClearHistory = { viewModel.clearHistory() },
+                        onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
                         onOpenAdmin = {
                             navController.navigate(AppRoutes.ADMIN)
                         },
@@ -422,6 +448,23 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                     pendingParentalAction = null
                     unlockedActionChannel.trySend(toRun)
                 },
+            )
+        }
+
+        if (updateState.showUpdateDialog && updateState.availableUpdate != null) {
+            AppUpdateDialog(
+                updateState = updateState,
+                onStartDownload = { viewModel.startUpdateDownload() },
+                onRequestInstallPermission = {
+                    val intent = AppUpdater.createUnknownSourcesIntent(context)
+                    if (intent != null) {
+                        unknownSourcesLauncher.launch(intent)
+                    } else {
+                        viewModel.triggerPendingInstallIfReady()
+                    }
+                },
+                onInstallNow = { viewModel.triggerPendingInstallIfReady() },
+                onDismiss = { viewModel.dismissUpdateDialog() },
             )
         }
     }

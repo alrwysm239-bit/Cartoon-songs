@@ -16,8 +16,15 @@ android {
     applicationId = "com.aistudio.anasheed.kzxqpm"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    val envVersionCode = System.getenv("VERSION_CODE")?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: 1
+    versionCode = envVersionCode
+    versionName = envVersionCode.toString()
+
+    val envUpdateRepo = (System.getenv("UPDATE_REPO") ?: "")
+      .trim()
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    buildConfigField("String", "UPDATE_REPO", "\"$envUpdateRepo\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

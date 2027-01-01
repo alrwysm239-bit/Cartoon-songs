@@ -25,10 +25,12 @@ import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.PrivacyTip
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -54,21 +56,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.data.model.AppSettings
 import com.example.data.model.FontScaleLevel
 import com.example.data.model.toArabicDigits
+import com.example.ui.AppUpdateUiState
 import com.example.ui.theme.LocalAppColors
 import com.example.ui.theme.NavyDeep
 
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
+    updateState: AppUpdateUiState,
     isSupabaseConfigured: Boolean,
     onSetDarkTheme: (Boolean) -> Unit,
     onSetFontScale: (FontScaleLevel) -> Unit,
     onSetDailyLimitMinutes: (Int) -> Unit,
     onResetTodayWatchTime: () -> Unit,
     onClearHistory: () -> Unit,
+    onCheckForUpdates: () -> Unit,
     onOpenAdmin: () -> Unit,
     bottomContentPadding: PaddingValues,
 ) {
@@ -311,10 +317,65 @@ fun SettingsScreen(
                 icon = Icons.Rounded.Info,
                 iconTint = colors.yellow,
                 title = "عن التطبيق",
-                subtitle = "أناشيد الكرتون بدون موسيقى • مشغل يوتيوب الرسمي",
+                subtitle = "أناشيد الكرتون بدون موسيقى • الإصدار ${toArabicDigits(BuildConfig.VERSION_NAME)}",
                 onClick = { showAboutDialog = true },
                 testTag = "settings_about_btn",
             )
+        }
+
+        // Check for Updates
+        item {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable(enabled = !updateState.isChecking, onClick = onCheckForUpdates)
+                    .testTag("settings_check_update_btn"),
+                shape = RoundedCornerShape(20.dp),
+                color = colors.cardBackground,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SystemUpdate,
+                        contentDescription = null,
+                        tint = colors.turquoise,
+                        modifier = Modifier.size(26.dp),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "البحث عن تحديث",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary,
+                        )
+                        val updateSubtitle = updateState.settingsStatusMessage
+                            ?: "الإصدار الحالي: ${toArabicDigits(BuildConfig.VERSION_NAME)}"
+                        Text(
+                            text = updateSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
+                    }
+                    if (updateState.isChecking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.5.dp,
+                            color = colors.turquoise,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            contentDescription = null,
+                            tint = colors.textSecondary,
+                        )
+                    }
+                }
+            }
         }
 
         // Admin Panel Entry (/admin)
