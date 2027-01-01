@@ -694,6 +694,9 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                     viewModel.extractLyricsWithGemini(key, bytes, mime, url)
                                 },
                                 onClearExtractedLyrics = { viewModel.clearExtractedLyricsState() },
+                                onRefreshAdmin = { viewModel.refreshAdminDashboard() },
+                                onMoveCategory = { id, delta -> viewModel.moveCategoryOrderAdmin(id, delta) },
+                                onClearStatusMessage = { viewModel.clearAdminStatusMessage() },
                                 onSaveAnnouncement = { ann, isNew, onDone ->
                                     viewModel.saveAnnouncementAdmin(ann, isNew, onDone)
                                 },

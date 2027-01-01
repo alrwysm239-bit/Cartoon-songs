@@ -234,7 +234,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val visibleCategories: StateFlow<List<Category>> = _catalogState.combine(settings) { catState, s ->
-        catState.categories.filterNot { it.id in s.hiddenCategoryIds }
+        catState.categories
+            .filterNot { it.id in s.hiddenCategoryIds }
+            .sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val visiblePublishedSongs: StateFlow<List<Song>> = _catalogState.combine(settings) { catState, s ->
@@ -301,17 +303,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _catalogState.update { it.copy(isLoading = true, errorMessage = null) }
 
             val cachedAnn = localRepo.getCachedAnnouncements()
+            val cachedCats = localRepo.getCachedCategories().orEmpty()
+            val cachedSongs = localRepo.getCachedSongs()
 
             if (!supabaseRepo.isConfigured) {
-                val starterCategories = StarterCatalog.categories
                 val starterSongs = StarterCatalog.songs
                 val published = starterSongs.filter { it.published }
                 _catalogState.update {
                     it.copy(
                         isLoading = false,
                         isOffline = !networkMonitor.isCurrentlyOnline(),
-                        isUsingStarterFallback = true,
-                        categories = starterCategories,
+                        isUsingStarterFallback = false,
+                        errorMessage = "Supabase غير مهيأ — أضف SUPABASE_URL و SUPABASE_ANON_KEY لعرض الأقسام من قاعدة البيانات",
+                        categories = emptyList(),
                         publishedSongs = published,
                         allAdminSongs = starterSongs,
                         announcements = cachedAnn,
@@ -325,60 +329,59 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val songsResult = supabaseRepo.fetchPublishedSongs()
             val announcementsResult = supabaseRepo.fetchActiveAnnouncements()
 
+            val sortedFetchedCats = categoriesResult.getOrNull()
+                ?.sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
+            val finalCats = sortedFetchedCats ?: cachedCats.sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
+            if (sortedFetchedCats != null) {
+                localRepo.saveCachedCategories(sortedFetchedCats)
+            }
+
+            val anns = announcementsResult.getOrElse { cachedAnn }
+            if (announcementsResult.isSuccess) {
+                localRepo.saveCachedAnnouncements(anns)
+            }
+
             if (categoriesResult.isSuccess && songsResult.isSuccess) {
-                val cats = categoriesResult.getOrThrow()
                 val songs = songsResult.getOrThrow()
-                val anns = announcementsResult.getOrElse { cachedAnn }
-                localRepo.saveCachedCatalog(cats, songs)
-                if (announcementsResult.isSuccess) {
-                    localRepo.saveCachedAnnouncements(anns)
-                }
+                localRepo.saveCachedCatalog(finalCats, songs)
                 _catalogState.update {
                     it.copy(
                         isLoading = false,
                         isOffline = !networkMonitor.isCurrentlyOnline(),
                         errorMessage = null,
                         isUsingStarterFallback = false,
-                        categories = cats,
+                        categories = finalCats,
                         publishedSongs = songs,
                         announcements = anns,
                     )
                 }
                 ensureInitialPlayerSong(songs)
             } else {
-                val cachedCats = localRepo.getCachedCategories()
-                val cachedSongs = localRepo.getCachedSongs()
-                if (!cachedCats.isNullOrEmpty() && !cachedSongs.isNullOrEmpty()) {
-                    _catalogState.update {
-                        it.copy(
-                            isLoading = false,
-                            isOffline = !networkMonitor.isCurrentlyOnline(),
-                            errorMessage = "تم عرض النسخة المحفوظة لعدم توفر الاتصال بالسحابة",
-                            isUsingStarterFallback = false,
-                            categories = cachedCats,
-                            publishedSongs = cachedSongs,
-                            announcements = cachedAnn,
-                        )
-                    }
-                    ensureInitialPlayerSong(cachedSongs)
-                } else {
-                    val starterPublished = StarterCatalog.songs.filter { it.published }
-                    _catalogState.update {
-                        it.copy(
-                            isLoading = false,
-                            isOffline = !networkMonitor.isCurrentlyOnline(),
-                            errorMessage = categoriesResult.exceptionOrNull()?.message
-                                ?: songsResult.exceptionOrNull()?.message
-                                ?: "تعذر الاتصال بالسحابة",
-                            isUsingStarterFallback = true,
-                            categories = StarterCatalog.categories,
-                            publishedSongs = starterPublished,
-                            allAdminSongs = StarterCatalog.songs,
-                            announcements = cachedAnn,
-                        )
-                    }
-                    ensureInitialPlayerSong(starterPublished)
+                val finalSongs = songsResult.getOrNull()
+                    ?: cachedSongs
+                    ?: emptyList()
+                if (songsResult.isSuccess) {
+                    localRepo.saveCachedCatalog(finalCats, finalSongs)
                 }
+                val errorText = when {
+                    categoriesResult.isFailure && cachedCats.isEmpty() ->
+                        categoriesResult.exceptionOrNull()?.message ?: "تعذر جلب الأقسام من Supabase"
+                    songsResult.isFailure && cachedSongs.isNullOrEmpty() ->
+                        songsResult.exceptionOrNull()?.message ?: "تعذر جلب الأناشيد من Supabase"
+                    else -> "تم عرض النسخة المحفوظة لعدم توفر الاتصال بالسحابة"
+                }
+                _catalogState.update {
+                    it.copy(
+                        isLoading = false,
+                        isOffline = !networkMonitor.isCurrentlyOnline(),
+                        errorMessage = errorText,
+                        isUsingStarterFallback = false,
+                        categories = finalCats,
+                        publishedSongs = finalSongs,
+                        announcements = anns,
+                    )
+                }
+                ensureInitialPlayerSong(finalSongs)
             }
         }
     }
@@ -1504,16 +1507,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshAdminDashboard() {
+        val session = _adminState.value.session ?: return
+        loadAdminDashboardData(session.accessToken)
+    }
+
+    fun clearAdminStatusMessage() {
+        _adminState.update { it.copy(statusMessage = null) }
+    }
+
     fun loadAdminDashboardData(accessToken: String) {
         viewModelScope.launch {
             val songsRes = supabaseRepo.fetchAllSongsAdmin(accessToken)
-            val catsRes = supabaseRepo.fetchCategories()
+            val catsRes = supabaseRepo.fetchCategories(accessToken)
             val reportsRes = supabaseRepo.fetchReportsAdmin(accessToken)
             val suggestionsRes = supabaseRepo.fetchSuggestionsAdmin(accessToken)
             val annsRes = supabaseRepo.fetchAnnouncementsAdmin(accessToken)
+
+            val sortedFetchedCats = catsRes.getOrNull()
+                ?.sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
+            if (sortedFetchedCats != null) {
+                localRepo.saveCachedCategories(sortedFetchedCats)
+            } else if (catsRes.isFailure) {
+                _adminState.update {
+                    it.copy(
+                        statusMessage = catsRes.exceptionOrNull()?.message
+                            ?: "تعذر جلب الأقسام من Supabase",
+                    )
+                }
+            }
+
             _catalogState.update { state ->
                 val allSongs = songsRes.getOrElse { state.allAdminSongs }
-                val cats = catsRes.getOrElse { state.categories }
+                val cats = sortedFetchedCats
+                    ?: state.categories.sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
                 val anns = annsRes.getOrElse { state.announcements }
                 val reports = reportsRes.getOrElse { state.reports }.map { rep ->
                     val matchedTitle = allSongs.firstOrNull { it.id == rep.songId }?.title ?: rep.songTitle
@@ -1898,12 +1925,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun saveCategoryAdmin(category: Category, isNew: Boolean, onDone: () -> Unit) {
         viewModelScope.launch {
             val session = _adminState.value.session ?: return@launch
-            _adminState.update { it.copy(isSaving = true) }
+            if (category.name.trim().isBlank()) {
+                _adminState.update { it.copy(statusMessage = "يرجى إدخال اسم القسم") }
+                return@launch
+            }
+            _adminState.update { it.copy(isSaving = true, statusMessage = null) }
             val result = supabaseRepo.upsertCategoryAdmin(session.accessToken, category, isNew)
             if (result.isSuccess) {
-                _adminState.update { it.copy(isSaving = false) }
+                val saved = result.getOrThrow()
+                val updatedList = (_catalogState.value.categories.filterNot { it.id == saved.id } + saved)
+                    .sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
+                localRepo.saveCachedCategories(updatedList)
+                _catalogState.update { it.copy(categories = updatedList) }
+                _adminState.update { it.copy(isSaving = false, statusMessage = null) }
                 loadAdminDashboardData(session.accessToken)
-                showMessage("تم حفظ القسم")
+                showMessage(if (isNew) "تم إضافة القسم بنجاح" else "تم تعديل القسم بنجاح")
                 onDone()
             } else {
                 _adminState.update {
@@ -1916,11 +1952,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun moveCategoryOrderAdmin(categoryId: String, delta: Int) {
+        viewModelScope.launch {
+            val session = _adminState.value.session ?: return@launch
+            val current = _catalogState.value.categories
+                .sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
+                .toMutableList()
+            val index = current.indexOfFirst { it.id == categoryId }
+            val target = index + delta
+            if (index == -1 || target !in current.indices) return@launch
+
+            val item = current.removeAt(index)
+            current.add(target, item)
+            val reindexed = current.mapIndexed { idx, cat -> cat.copy(sortOrder = idx + 1) }
+
+            _catalogState.update { it.copy(categories = reindexed) }
+            localRepo.saveCachedCategories(reindexed)
+
+            val res = supabaseRepo.reorderCategoriesAdmin(
+                accessToken = session.accessToken,
+                orderPairs = reindexed.map { it.id to it.sortOrder },
+            )
+            if (res.isSuccess) {
+                loadAdminDashboardData(session.accessToken)
+            } else {
+                showMessage(res.exceptionOrNull()?.message ?: "تعذر حفظ ترتيب الأقسام")
+                loadAdminDashboardData(session.accessToken)
+            }
+        }
+    }
+
     fun deleteCategoryAdmin(categoryId: String) {
         viewModelScope.launch {
             val session = _adminState.value.session ?: return@launch
             val result = supabaseRepo.deleteCategoryAdmin(session.accessToken, categoryId)
             if (result.isSuccess) {
+                val updated = _catalogState.value.categories
+                    .filterNot { it.id == categoryId }
+                    .sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
+                localRepo.saveCachedCategories(updated)
+                _catalogState.update { it.copy(categories = updated) }
                 loadAdminDashboardData(session.accessToken)
                 showMessage("تم حذف القسم")
             } else {

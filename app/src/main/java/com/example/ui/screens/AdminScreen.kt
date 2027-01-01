@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Publish
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
@@ -164,18 +165,25 @@ fun AdminScreen(
     onClearGeminiApiKey: () -> Unit = {},
     onExtractLyricsWithGemini: (String, ByteArray?, String?, String?) -> Unit = { _, _, _, _ -> },
     onClearExtractedLyrics: () -> Unit = {},
+    onRefreshAdmin: () -> Unit = {},
+    onMoveCategory: (String, Int) -> Unit = { _, _ -> },
+    onClearStatusMessage: () -> Unit = {},
 ) {
     val colors = LocalAppColors.current
     val strings = LocalAppStrings.current
     val context = LocalContext.current
     val density = LocalDensity.current
     val isAuthorized = adminState.session != null
+    val sortedCategories = remember(catalog.categories) {
+        catalog.categories.sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
+    }
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0=Songs, 1=Categories, 2=Reports, 3=Announcements
     var editingSong by remember { mutableStateOf<Song?>(null) }
     var isNewSong by remember { mutableStateOf(false) }
     var editingCategory by remember { mutableStateOf<Category?>(null) }
     var isNewCategory by remember { mutableStateOf(false) }
+    var categoryToDelete by remember { mutableStateOf<Category?>(null) }
     var showBatchImportDialog by remember { mutableStateOf(false) }
     var editingAnnouncement by remember { mutableStateOf<AppAnnouncement?>(null) }
     var isNewAnnouncement by remember { mutableStateOf(false) }
@@ -273,15 +281,27 @@ fun AdminScreen(
                     .padding(horizontal = 8.dp),
             )
             if (isAuthorized) {
-                IconButton(
-                    onClick = onSignOut,
-                    modifier = Modifier.testTag("admin_logout_btn"),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Logout,
-                        contentDescription = if (strings.language == AppLanguage.AR) "تسجيل الخروج" else "Sign Out",
-                        tint = colors.pink,
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onRefreshAdmin,
+                        modifier = Modifier.testTag("admin_refresh_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = if (strings.language == AppLanguage.AR) "تحديث" else "Refresh",
+                            tint = colors.turquoise,
+                        )
+                    }
+                    IconButton(
+                        onClick = onSignOut,
+                        modifier = Modifier.testTag("admin_logout_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Logout,
+                            contentDescription = if (strings.language == AppLanguage.AR) "تسجيل الخروج" else "Sign Out",
+                            tint = colors.pink,
+                        )
+                    }
                 }
             } else {
                 Spacer(modifier = Modifier.width(48.dp))
@@ -315,7 +335,7 @@ fun AdminScreen(
         } else {
             sourceSongsList
         }
-        val categoryById = remember(catalog.categories) { catalog.categories.associateBy { it.id } }
+        val categoryById = remember(sortedCategories) { sortedCategories.associateBy { it.id } }
 
         val publishedCount = songsList.count { it.published }
         val draftsCount = songsList.count { !it.published }
@@ -514,7 +534,7 @@ fun AdminScreen(
                         isNewSong = true
                         editingSong = Song(
                             id = "",
-                            categoryId = catalog.categories.firstOrNull()?.id,
+                            categoryId = sortedCategories.firstOrNull()?.id,
                             title = "",
                             youtubeId = "",
                             thumbnailUrl = null,
@@ -750,7 +770,7 @@ fun AdminScreen(
                                     ),
                                     border = null,
                                 )
-                                catalog.categories.forEach { cat ->
+                                sortedCategories.forEach { cat ->
                                     FilterChip(
                                         selected = filterCategoryId == cat.id,
                                         onClick = { filterCategoryId = if (filterCategoryId == cat.id) null else cat.id },
@@ -1198,68 +1218,132 @@ fun AdminScreen(
 
                 1 -> {
                     item {
-                        OutlinedButton(
+                        Button(
                             onClick = {
+                                onClearStatusMessage()
                                 isNewCategory = true
+                                val nextOrder = (sortedCategories.maxOfOrNull { it.sortOrder } ?: 0) + 1
                                 editingCategory = Category(
                                     id = "",
                                     name = "",
                                     color = "#3DD6D0",
-                                    sortOrder = catalog.categories.size + 1,
+                                    sortOrder = nextOrder,
                                 )
                             },
                             shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.turquoise,
+                                contentColor = NavyDeep,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("admin_add_category_btn"),
                         ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.turquoise)
+                            Icon(Icons.Rounded.Add, contentDescription = null)
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = if (strings.language == AppLanguage.AR) "إضافة قسم جديد" else "Add Category",
-                                color = colors.turquoise,
                                 fontWeight = FontWeight.Bold,
                             )
                         }
                     }
-                    items(catalog.categories, key = { it.id }) { cat ->
-                        val catColor = parseHexColor(cat.resolvedColorHex, colors.turquoise)
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = colors.cardBackground,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                    if (sortedCategories.isEmpty()) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = colors.cardBackground,
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .background(catColor),
+                                Text(
+                                    text = if (strings.language == AppLanguage.AR) {
+                                        "لا توجد أقسام في جدول categories بعد. اضغط على «إضافة قسم جديد» لإنشاء أول قسم."
+                                    } else {
+                                        "No categories in Supabase yet. Tap Add Category to create the first one."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textSecondary,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(20.dp),
                                 )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = cat.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = colors.textPrimary,
+                            }
+                        }
+                    } else {
+                        itemsIndexed(sortedCategories, key = { _, it -> it.id }) { idx, cat ->
+                            val catColor = parseHexColor(cat.resolvedColorHex, colors.turquoise)
+                            val songCount = songsList.count { it.categoryId == cat.id }
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = colors.cardBackground,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(catColor),
                                     )
-                                    Text(
-                                        text = "${if (strings.language == AppLanguage.AR) "ترتيب:" else "Order:"} ${formatLocalizedDigits(cat.sortOrder.toString(), strings.language)}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.textSecondary,
-                                    )
-                                }
-                                IconButton(onClick = {
-                                    isNewCategory = false
-                                    editingCategory = cat
-                                }) {
-                                    Icon(Icons.Rounded.Edit, contentDescription = "Edit Category", tint = colors.turquoise)
-                                }
-                                IconButton(onClick = { onDeleteCategory(cat.id) }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete Category", tint = colors.pink)
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = cat.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.textPrimary,
+                                        )
+                                        Text(
+                                            text = if (strings.language == AppLanguage.AR) {
+                                                "ترتيب: ${formatLocalizedDigits(cat.sortOrder.toString(), strings.language)} • ${formatLocalizedDigits(songCount.toString(), strings.language)} أنشودة"
+                                            } else {
+                                                "Order: ${cat.sortOrder} • $songCount nasheeds"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onMoveCategory(cat.id, -1) },
+                                        enabled = idx > 0,
+                                        modifier = Modifier.testTag("admin_cat_up_${cat.id}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ArrowUpward,
+                                            contentDescription = if (strings.language == AppLanguage.AR) "تقديم القسم" else "Move Up",
+                                            tint = if (idx > 0) colors.textSecondary else colors.textSecondary.copy(alpha = 0.25f),
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onMoveCategory(cat.id, 1) },
+                                        enabled = idx < sortedCategories.lastIndex,
+                                        modifier = Modifier.testTag("admin_cat_down_${cat.id}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ArrowDownward,
+                                            contentDescription = if (strings.language == AppLanguage.AR) "تأخير القسم" else "Move Down",
+                                            tint = if (idx < sortedCategories.lastIndex) colors.textSecondary else colors.textSecondary.copy(alpha = 0.25f),
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            onClearStatusMessage()
+                                            isNewCategory = false
+                                            editingCategory = cat
+                                        },
+                                        modifier = Modifier.testTag("admin_cat_edit_${cat.id}"),
+                                    ) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = "Edit Category", tint = colors.turquoise)
+                                    }
+                                    IconButton(
+                                        onClick = { categoryToDelete = cat },
+                                        modifier = Modifier.testTag("admin_cat_delete_${cat.id}"),
+                                    ) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = "Delete Category", tint = colors.pink)
+                                    }
                                 }
                             }
                         }
@@ -1503,7 +1587,7 @@ fun AdminScreen(
         SongEditorDialog(
             initialSong = initialSong,
             isNew = isNewSong,
-            categories = catalog.categories,
+            categories = sortedCategories,
             adminState = adminState,
             onFetchYouTubeMeta = onFetchYouTubeMeta,
             onUploadAudio = onUploadAudio,
@@ -1529,7 +1613,12 @@ fun AdminScreen(
         CategoryEditorDialog(
             initialCategory = initialCat,
             isNew = isNewCategory,
-            onDismiss = { editingCategory = null },
+            isSaving = adminState.isSaving,
+            errorMessage = adminState.statusMessage,
+            onDismiss = {
+                onClearStatusMessage()
+                editingCategory = null
+            },
             onSave = { updated ->
                 onSaveCategory(updated, isNewCategory) {
                     editingCategory = null
@@ -1538,9 +1627,48 @@ fun AdminScreen(
         )
     }
 
+    categoryToDelete?.let { cat ->
+        AlertDialog(
+            onDismissRequest = { categoryToDelete = null },
+            containerColor = colors.cardBackground,
+            title = {
+                Text(
+                    text = if (strings.language == AppLanguage.AR) "حذف القسم" else "Delete Category",
+                    color = colors.pink,
+                )
+            },
+            text = {
+                Text(
+                    text = if (strings.language == AppLanguage.AR) {
+                        "هل تريد حذف قسم «${cat.name}»؟ لن تُحذف الأناشيد، بل ستبقى بدون قسم."
+                    } else {
+                        "Delete category \"${cat.name}\"? Nasheeds inside will remain unassigned."
+                    },
+                    color = colors.textPrimary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteCategory(cat.id)
+                        categoryToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.pink, contentColor = NavyDeep),
+                ) {
+                    Text(if (strings.language == AppLanguage.AR) "حذف" else "Delete", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { categoryToDelete = null }) {
+                    Text(strings.cancel, color = colors.textSecondary)
+                }
+            },
+        )
+    }
+
     if (showBatchImportDialog) {
         YouTubePlaylistImportDialog(
-            categories = catalog.categories,
+            categories = sortedCategories,
             adminState = adminState,
             initialSavedApiKey = remember { getSavedYouTubeApiKey() },
             onSaveApiKey = onSaveYouTubeApiKey,
@@ -1585,7 +1713,7 @@ fun AdminScreen(
     if (showBulkMoveDialog) {
         BulkMoveCategoryDialog(
             selectedCount = selectedSongIds.size,
-            categories = catalog.categories,
+            categories = sortedCategories,
             onDismiss = { showBulkMoveDialog = false },
             onMove = { targetCatId ->
                 onBulkMoveSongs(selectedSongIds, targetCatId) {
@@ -1600,7 +1728,7 @@ fun AdminScreen(
     if (showBulkEditDialog) {
         BulkEditSongsDialog(
             selectedCount = selectedSongIds.size,
-            categories = catalog.categories,
+            categories = sortedCategories,
             onDismiss = { showBulkEditDialog = false },
             onApply = { catId, kw, perm, setNoMusic, setDraft ->
                 onBulkEditSongs(selectedSongIds, catId, kw, perm, setNoMusic, setDraft) {
@@ -2657,6 +2785,8 @@ private fun SongEditorDialog(
 private fun CategoryEditorDialog(
     initialCategory: Category,
     isNew: Boolean,
+    isSaving: Boolean,
+    errorMessage: String?,
     onDismiss: () -> Unit,
     onSave: (Category) -> Unit,
 ) {
@@ -2665,13 +2795,39 @@ private fun CategoryEditorDialog(
     var name by remember { mutableStateOf(initialCategory.name) }
     var colorHex by remember { mutableStateOf(initialCategory.resolvedColorHex) }
     var sortOrder by remember { mutableStateOf(initialCategory.sortOrder.toString()) }
-    val colorOptions = listOf("#3DD6D0", "#FFC93C", "#FF5D8F", "#9B7BFF")
+    var localError by remember { mutableStateOf<String?>(null) }
+    val colorOptions = listOf(
+        "#3DD6D0",
+        "#FFC93C",
+        "#FF5D8F",
+        "#9B7BFF",
+        "#4CD97B",
+        "#FF8C42",
+        "#58A6FF",
+    )
+
+    fun normalizeDigits(raw: String): String = buildString {
+        raw.forEach { ch ->
+            when (ch) {
+                in '٠'..'٩' -> append(('0' + (ch - '٠')))
+                in '۰'..'۹' -> append(('0' + (ch - '۰')))
+                in '0'..'9' -> append(ch)
+            }
+        }
+    }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving) onDismiss() },
         containerColor = colors.cardBackground,
         title = {
-            Text(if (isNew) "إضافة قسم جديد" else "تعديل القسم", color = colors.yellow)
+            Text(
+                text = if (isNew) {
+                    if (strings.language == AppLanguage.AR) "إضافة قسم جديد" else "Add Category"
+                } else {
+                    if (strings.language == AppLanguage.AR) "تعديل القسم" else "Edit Category"
+                },
+                color = colors.yellow,
+            )
         },
         text = {
             Column(
@@ -2682,20 +2838,33 @@ private fun CategoryEditorDialog(
             ) {
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it },
-                    label = { Text("اسم القسم") },
+                    onValueChange = {
+                        name = it
+                        localError = null
+                    },
+                    label = { Text(if (strings.language == AppLanguage.AR) "اسم القسم" else "Category Name") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !isSaving,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("category_name_input"),
                 )
                 OutlinedTextField(
                     value = sortOrder,
-                    onValueChange = { sortOrder = it.filter { c -> c.isDigit() } },
-                    label = { Text("الترتيب") },
+                    onValueChange = { sortOrder = normalizeDigits(it).take(5) },
+                    label = { Text(if (strings.language == AppLanguage.AR) "الترتيب (sort_order)" else "Sort Order") },
                     singleLine = true,
+                    enabled = !isSaving,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("category_sort_input"),
                 )
-                Text("لون البطاقة:", style = MaterialTheme.typography.labelMedium, color = colors.textSecondary)
+                Text(
+                    text = if (strings.language == AppLanguage.AR) "لون البطاقة:" else "Card Color:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary,
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2710,7 +2879,7 @@ private fun CategoryEditorDialog(
                                 .size(48.dp)
                                 .clip(CircleShape)
                                 .background(c)
-                                .clickable { colorHex = hex },
+                                .clickable(enabled = !isSaving) { colorHex = hex },
                             contentAlignment = Alignment.Center,
                         ) {
                             if (selected) {
@@ -2719,28 +2888,50 @@ private fun CategoryEditorDialog(
                         }
                     }
                 }
+                val shownError = localError ?: errorMessage
+                if (!shownError.isNullOrBlank()) {
+                    Text(
+                        text = shownError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.pink,
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    if (name.isNotBlank()) {
+                    val trimmed = name.trim()
+                    if (trimmed.isBlank()) {
+                        localError = if (strings.language == AppLanguage.AR) "يرجى إدخال اسم القسم" else "Please enter a category name"
+                    } else {
+                        val parsedOrder = normalizeDigits(sortOrder).toIntOrNull() ?: 0
                         onSave(
                             initialCategory.copy(
-                                name = name.trim(),
+                                name = trimmed,
                                 color = colorHex,
-                                sortOrder = sortOrder.toIntOrNull() ?: 0,
+                                sortOrder = parsedOrder,
                             )
                         )
                     }
                 },
+                enabled = !isSaving,
                 colors = ButtonDefaults.buttonColors(containerColor = colors.yellow, contentColor = NavyDeep),
+                modifier = Modifier.testTag("category_save_btn"),
             ) {
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = NavyDeep,
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
                 Text(strings.save, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, enabled = !isSaving) {
                 Text(strings.cancel, color = colors.textSecondary)
             }
         },

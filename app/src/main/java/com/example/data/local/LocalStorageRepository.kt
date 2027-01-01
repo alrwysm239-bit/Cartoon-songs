@@ -157,7 +157,10 @@ class LocalStorageRepository(private val context: Context) {
     suspend fun getCachedCategories(): List<Category>? {
         val prefs = context.appDataStore.data.first()
         val json = prefs[Keys.CACHED_CATEGORIES] ?: return null
-        return runCatching { categoriesAdapter.fromJson(json) }.getOrNull()
+        return runCatching {
+            categoriesAdapter.fromJson(json)
+                ?.sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
+        }.getOrNull()
     }
 
     suspend fun getCachedSongs(): List<Song>? {
@@ -166,9 +169,17 @@ class LocalStorageRepository(private val context: Context) {
         return runCatching { songsAdapter.fromJson(json) }.getOrNull()
     }
 
-    suspend fun saveCachedCatalog(categories: List<Category>, songs: List<Song>) {
+    suspend fun saveCachedCategories(categories: List<Category>) {
+        val sorted = categories.sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
         context.appDataStore.edit { prefs ->
-            prefs[Keys.CACHED_CATEGORIES] = categoriesAdapter.toJson(categories)
+            prefs[Keys.CACHED_CATEGORIES] = categoriesAdapter.toJson(sorted)
+        }
+    }
+
+    suspend fun saveCachedCatalog(categories: List<Category>, songs: List<Song>) {
+        val sortedCats = categories.sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
+        context.appDataStore.edit { prefs ->
+            prefs[Keys.CACHED_CATEGORIES] = categoriesAdapter.toJson(sortedCats)
             prefs[Keys.CACHED_SONGS] = songsAdapter.toJson(songs)
         }
     }

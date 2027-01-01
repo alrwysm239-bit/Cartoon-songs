@@ -46,11 +46,24 @@ class SupabaseRepository {
             .header("Accept", "application/json")
     }
 
-    suspend fun fetchCategories(): Result<List<Category>> = withContext(Dispatchers.IO) {
+    private fun parseSupabaseError(body: String, fallback: String): String {
+        return runCatching {
+            val obj = JSONObject(body)
+            val msg = obj.optString("message").takeIf { it.isNotBlank() && it != "null" }
+            val details = obj.optString("details").takeIf { it.isNotBlank() && it != "null" }
+            when {
+                msg != null && details != null && !details.contains("null") -> "$msg ($details)"
+                msg != null -> msg
+                else -> fallback
+            }
+        }.getOrDefault(fallback)
+    }
+
+    suspend fun fetchCategories(bearerToken: String = anonKey): Result<List<Category>> = withContext(Dispatchers.IO) {
         if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
         val request = Request.Builder()
-            .url("$baseUrl/rest/v1/categories?select=id,name,color,sort_order&order=sort_order.asc")
-            .supabaseHeaders()
+            .url("$baseUrl/rest/v1/categories?select=id,name,color,sort_order&order=sort_order.asc,name.asc")
+            .supabaseHeaders(bearerToken)
             .get()
             .build()
 
@@ -58,7 +71,9 @@ class SupabaseRepository {
             client.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IllegalStateException("خطأ في جلب الأقسام (${response.code})")
+                    throw IllegalStateException(
+                        parseSupabaseError(body, "خطأ في جلب الأقسام (${response.code})")
+                    )
                 }
                 parseCategories(JSONArray(body))
             }
@@ -524,8 +539,15 @@ class SupabaseRepository {
         isNew: Boolean,
     ): Result<Category> = withContext(Dispatchers.IO) {
         if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
+        val trimmedName = category.name.trim()
+        if (trimmedName.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("يرجى إدخال اسم القسم"))
+        }
+        if (!isNew && category.id.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("معرّف القسم غير صالح"))
+        }
         val json = JSONObject().apply {
-            put("name", category.name.trim())
+            put("name", trimmedName)
             put("color", category.color?.trim().takeIf { !it.isNullOrBlank() } ?: JSONObject.NULL)
             put("sort_order", category.sortOrder)
         }
@@ -538,8 +560,9 @@ class SupabaseRepository {
                 .post(json.toString().toRequestBody(jsonMediaType))
                 .build()
         } else {
+            val encodedId = URLEncoder.encode(category.id, "UTF-8")
             Request.Builder()
-                .url("$baseUrl/rest/v1/categories?id=eq.${category.id}")
+                .url("$baseUrl/rest/v1/categories?id=eq.$encodedId")
                 .supabaseHeaders(accessToken)
                 .header("Prefer", "return=representation")
                 .patch(json.toString().toRequestBody(jsonMediaType))
@@ -550,10 +573,42 @@ class SupabaseRepository {
             client.newCall(request).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IllegalStateException("تعذر حفظ القسم (${response.code})")
+                    val friendly = when (response.code) {
+                        409 -> "يوجد قسم بهذا الاسم مسبقاً"
+                        401, 403 -> "ليس لديك صلاحية تعديل الأقسام (تأكد من تسجيل الدخول كأدمن)"
+                        else -> parseSupabaseError(body, "تعذر حفظ القسم (${response.code})")
+                    }
+                    throw IllegalStateException(friendly)
                 }
                 val arr = JSONArray(body)
-                if (arr.length() > 0) parseCategories(arr).first() else category
+                if (arr.length() > 0) parseCategories(arr).first() else category.copy(name = trimmedName)
+            }
+        }
+    }
+
+    suspend fun reorderCategoriesAdmin(
+        accessToken: String,
+        orderPairs: List<Pair<String, Int>>,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
+        runCatching {
+            for ((categoryId, sortOrder) in orderPairs) {
+                if (categoryId.isBlank()) continue
+                val encodedId = URLEncoder.encode(categoryId, "UTF-8")
+                val payload = JSONObject().put("sort_order", sortOrder).toString()
+                val req = Request.Builder()
+                    .url("$baseUrl/rest/v1/categories?id=eq.$encodedId")
+                    .supabaseHeaders(accessToken)
+                    .patch(payload.toRequestBody(jsonMediaType))
+                    .build()
+                client.newCall(req).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val body = response.body?.string().orEmpty()
+                        throw IllegalStateException(
+                            parseSupabaseError(body, "تعذر تحديث ترتيب الأقسام (${response.code})")
+                        )
+                    }
+                }
             }
         }
     }
@@ -561,8 +616,9 @@ class SupabaseRepository {
     suspend fun deleteCategoryAdmin(accessToken: String, categoryId: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
+            val encodedId = URLEncoder.encode(categoryId, "UTF-8")
             val request = Request.Builder()
-                .url("$baseUrl/rest/v1/categories?id=eq.$categoryId")
+                .url("$baseUrl/rest/v1/categories?id=eq.$encodedId")
                 .supabaseHeaders(accessToken)
                 .delete()
                 .build()
@@ -570,7 +626,12 @@ class SupabaseRepository {
             runCatching {
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
-                        throw IllegalStateException("تعذر حذف القسم (${response.code})")
+                        val body = response.body?.string().orEmpty()
+                        val friendly = when (response.code) {
+                            401, 403 -> "ليس لديك صلاحية حذف الأقسام"
+                            else -> parseSupabaseError(body, "تعذر حذف القسم (${response.code})")
+                        }
+                        throw IllegalStateException(friendly)
                     }
                 }
             }
@@ -846,7 +907,7 @@ class SupabaseRepository {
                 )
             )
         }
-    }
+    }.sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
 
     private fun parseSongs(arr: JSONArray): List<Song> = buildList {
         for (i in 0 until arr.length()) {

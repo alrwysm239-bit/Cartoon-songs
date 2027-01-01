@@ -30,6 +30,8 @@ import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -516,6 +518,64 @@ fun HomeScreen(
                                 repeat(categoryColumns - rowCats.size) {
                                     Spacer(modifier = Modifier.weight(1f))
                                 }
+                            }
+                        }
+                    }
+                }
+            } else if (!catalog.isLoading) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = colors.cardBackground,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 22.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = if (strings.language == AppLanguage.AR) {
+                                    "لا توجد أقسام حالياً"
+                                } else {
+                                    "No categories yet"
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.textPrimary,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = if (strings.language == AppLanguage.AR) {
+                                    "تُقرأ الأقسام مباشرة من جدول categories في Supabase. يمكنك تحديث الصفحة أو إضافتها من لوحة التحكم."
+                                } else {
+                                    "Categories load directly from Supabase. Refresh or add them in the Admin dashboard."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                textAlign = TextAlign.Center,
+                            )
+                            Button(
+                                onClick = onRetry,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.turquoise,
+                                    contentColor = NavyDeep,
+                                ),
+                                modifier = Modifier.testTag("home_retry_categories_btn"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (strings.language == AppLanguage.AR) "تحديث" else "Refresh",
+                                    fontWeight = FontWeight.Bold,
+                                )
                             }
                         }
                     }
