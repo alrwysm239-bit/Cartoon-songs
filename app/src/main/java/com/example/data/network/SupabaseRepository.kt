@@ -2,6 +2,7 @@ package com.example.data.network
 
 import com.example.BuildConfig
 import com.example.data.model.AdminSession
+import com.example.data.model.AppAnnouncement
 import com.example.data.model.Category
 import com.example.data.model.ReportItem
 import com.example.data.model.Song
@@ -62,19 +63,45 @@ class SupabaseRepository {
 
     suspend fun fetchPublishedSongs(): Result<List<Song>> = withContext(Dispatchers.IO) {
         if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
+        fetchSongsWithFallback(
+            baseQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at,play_count&published=eq.true&order=sort_order.asc,created_at.desc",
+            legacyQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at&published=eq.true&order=sort_order.asc,created_at.desc",
+            bearerToken = anonKey,
+            errorPrefix = "خطأ في جلب الأناشيد",
+        )
+    }
+
+    suspend fun incrementSongPlay(songId: String) {
+        withContext(Dispatchers.IO) {
+            if (!isConfigured || songId.isBlank()) return@withContext
+            val payload = JSONObject().put("p_song_id", songId).toString()
+            val request = Request.Builder()
+                .url("$baseUrl/rest/v1/rpc/increment_song_play")
+                .supabaseHeaders()
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+            runCatching { client.newCall(request).execute().close() }
+        }
+    }
+
+    suspend fun fetchActiveAnnouncements(): Result<List<AppAnnouncement>> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext Result.success(emptyList())
         val request = Request.Builder()
-            .url("$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at&published=eq.true&order=sort_order.asc,created_at.desc")
+            .url("$baseUrl/rest/v1/announcements?select=id,title,message,expires_at,active,created_at&active=eq.true&order=created_at.desc")
             .supabaseHeaders()
             .get()
             .build()
 
         runCatching {
             client.newCall(request).execute().use { response ->
+                if (response.code == 404 || response.code == 400) {
+                    return@use emptyList()
+                }
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IllegalStateException("خطأ في جلب الأناشيد (${response.code})")
+                    throw IllegalStateException("خطأ في جلب الإعلانات (${response.code})")
                 }
-                parseSongs(JSONArray(body))
+                parseAnnouncements(JSONArray(body)).filter { it.isCurrentlyActive() }
             }
         }
     }
@@ -161,22 +188,38 @@ class SupabaseRepository {
     suspend fun fetchAllSongsAdmin(accessToken: String): Result<List<Song>> =
         withContext(Dispatchers.IO) {
             if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
-            val request = Request.Builder()
-                .url("$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at&order=sort_order.asc,created_at.desc")
-                .supabaseHeaders(accessToken)
-                .get()
-                .build()
+            fetchSongsWithFallback(
+                baseQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at,play_count&order=sort_order.asc,created_at.desc",
+                legacyQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at&order=sort_order.asc,created_at.desc",
+                bearerToken = accessToken,
+                errorPrefix = "خطأ في جلب أناشيد لوحة التحكم",
+            )
+        }
 
-            runCatching {
-                client.newCall(request).execute().use { response ->
-                    val body = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        throw IllegalStateException("خطأ في جلب أناشيد لوحة التحكم (${response.code})")
+    private fun fetchSongsWithFallback(
+        baseQuery: String,
+        legacyQuery: String,
+        bearerToken: String,
+        errorPrefix: String,
+    ): Result<List<Song>> = runCatching {
+        val req = Request.Builder().url(baseQuery).supabaseHeaders(bearerToken).get().build()
+        client.newCall(req).execute().use { response ->
+            if (response.isSuccessful) {
+                return@use parseSongs(JSONArray(response.body?.string().orEmpty()))
+            }
+            if (response.code == 400) {
+                val fallbackReq = Request.Builder().url(legacyQuery).supabaseHeaders(bearerToken).get().build()
+                client.newCall(fallbackReq).execute().use { fbResp ->
+                    val fbBody = fbResp.body?.string().orEmpty()
+                    if (!fbResp.isSuccessful) {
+                        throw IllegalStateException("$errorPrefix (${fbResp.code})")
                     }
-                    parseSongs(JSONArray(body))
+                    return@use parseSongs(JSONArray(fbBody))
                 }
             }
+            throw IllegalStateException("$errorPrefix (${response.code})")
         }
+    }
 
     suspend fun upsertSongAdmin(accessToken: String, song: Song, isNew: Boolean): Result<Song> =
         withContext(Dispatchers.IO) {
@@ -376,12 +419,160 @@ class SupabaseRepository {
             }
         }
 
+    suspend fun fetchAnnouncementsAdmin(accessToken: String): Result<List<AppAnnouncement>> =
+        withContext(Dispatchers.IO) {
+            if (!isConfigured) return@withContext Result.success(emptyList())
+            val request = Request.Builder()
+                .url("$baseUrl/rest/v1/announcements?select=id,title,message,expires_at,active,created_at&order=created_at.desc")
+                .supabaseHeaders(accessToken)
+                .get()
+                .build()
+
+            runCatching {
+                client.newCall(request).execute().use { response ->
+                    if (response.code == 404 || response.code == 400) {
+                        return@use emptyList()
+                    }
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("تعذر جلب الإعلانات (${response.code})")
+                    }
+                    parseAnnouncements(JSONArray(body))
+                }
+            }
+        }
+
+    suspend fun upsertAnnouncementAdmin(
+        accessToken: String,
+        announcement: AppAnnouncement,
+        isNew: Boolean,
+    ): Result<AppAnnouncement> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
+        val json = JSONObject().apply {
+            put("title", announcement.title.trim())
+            put("message", announcement.message.trim())
+            put("expires_at", announcement.expiresAt.trim())
+            put("active", announcement.active)
+        }
+
+        val request = if (isNew) {
+            Request.Builder()
+                .url("$baseUrl/rest/v1/announcements")
+                .supabaseHeaders(accessToken)
+                .header("Prefer", "return=representation")
+                .post(json.toString().toRequestBody(jsonMediaType))
+                .build()
+        } else {
+            Request.Builder()
+                .url("$baseUrl/rest/v1/announcements?id=eq.${announcement.id}")
+                .supabaseHeaders(accessToken)
+                .header("Prefer", "return=representation")
+                .patch(json.toString().toRequestBody(jsonMediaType))
+                .build()
+        }
+
+        runCatching {
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("تعذر حفظ الإعلان (${response.code}) — تأكد من تنفيذ migration_v2.sql")
+                }
+                val arr = JSONArray(body)
+                if (arr.length() > 0) parseAnnouncements(arr).first() else announcement
+            }
+        }
+    }
+
+    suspend fun deleteAnnouncementAdmin(accessToken: String, announcementId: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
+            val request = Request.Builder()
+                .url("$baseUrl/rest/v1/announcements?id=eq.$announcementId")
+                .supabaseHeaders(accessToken)
+                .delete()
+                .build()
+
+            runCatching {
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("تعذر حذف الإعلان (${response.code})")
+                    }
+                }
+            }
+        }
+
+    fun buildBackupJson(
+        categories: List<Category>,
+        songs: List<Song>,
+        announcements: List<AppAnnouncement>,
+    ): String {
+        val root = JSONObject()
+        root.put("version", 2)
+        root.put("categories", JSONArray().apply {
+            categories.forEach { c ->
+                put(JSONObject().apply {
+                    put("id", c.id)
+                    put("name", c.name)
+                    put("color", c.color ?: JSONObject.NULL)
+                    put("sort_order", c.sortOrder)
+                })
+            }
+        })
+        root.put("songs", JSONArray().apply {
+            songs.forEach { s ->
+                put(JSONObject().apply {
+                    put("id", s.id)
+                    put("category_id", s.categoryId ?: JSONObject.NULL)
+                    put("title", s.title)
+                    put("youtube_id", s.youtubeId)
+                    put("thumbnail_url", s.thumbnailUrl ?: JSONObject.NULL)
+                    put("keywords", s.keywords ?: JSONObject.NULL)
+                    put("source_permission", s.sourcePermission ?: JSONObject.NULL)
+                    put("no_music", s.noMusic)
+                    put("published", s.published)
+                    put("featured", s.featured)
+                    put("sort_order", s.sortOrder)
+                    put("play_count", s.playCount)
+                })
+            }
+        })
+        root.put("announcements", JSONArray().apply {
+            announcements.forEach { a ->
+                put(JSONObject().apply {
+                    put("id", a.id)
+                    put("title", a.title)
+                    put("message", a.message)
+                    put("expires_at", a.expiresAt)
+                    put("active", a.active)
+                })
+            }
+        })
+        return root.toString(2)
+    }
+
+    data class ParsedBackup(
+        val categories: List<Category>,
+        val songs: List<Song>,
+        val announcements: List<AppAnnouncement>,
+    )
+
+    fun parseBackupJson(rawJson: String): Result<ParsedBackup> = runCatching {
+        val root = JSONObject(rawJson)
+        val cats = root.optJSONArray("categories")?.let { parseCategories(it) } ?: emptyList()
+        val songs = root.optJSONArray("songs")?.let { parseSongs(it) } ?: emptyList()
+        val announcements = root.optJSONArray("announcements")?.let { parseAnnouncements(it) } ?: emptyList()
+        if (cats.isEmpty() && songs.isEmpty() && announcements.isEmpty()) {
+            throw IllegalArgumentException("ملف النسخة الاحتياطية لا يحتوي على بيانات صالحة")
+        }
+        ParsedBackup(cats, songs, announcements)
+    }
+
     private fun parseCategories(arr: JSONArray): List<Category> = buildList {
         for (i in 0 until arr.length()) {
             val obj = arr.getJSONObject(i)
             add(
                 Category(
-                    id = obj.getString("id"),
+                    id = obj.optString("id", "cat-$i"),
                     name = obj.optString("name", ""),
                     color = obj.optString("color").takeIf { it.isNotBlank() && it != "null" },
                     sortOrder = obj.optInt("sort_order", 0),
@@ -395,19 +586,38 @@ class SupabaseRepository {
             val obj = arr.getJSONObject(i)
             val videoId = obj.optString("youtube_id", "")
             val rawThumb = obj.optString("thumbnail_url").takeIf { it.isNotBlank() && it != "null" }
+            val noMusic = obj.optBoolean("no_music", false)
+            val rawPublished = obj.optBoolean("published", false)
             add(
                 Song(
-                    id = obj.getString("id"),
+                    id = obj.optString("id", "song-$i"),
                     categoryId = obj.optString("category_id").takeIf { it.isNotBlank() && it != "null" },
                     title = obj.optString("title", ""),
                     youtubeId = videoId,
                     thumbnailUrl = rawThumb ?: if (videoId.isNotBlank()) YouTubeHelper.defaultThumbnailUrl(videoId) else null,
                     keywords = obj.optString("keywords").takeIf { it.isNotBlank() && it != "null" },
                     sourcePermission = obj.optString("source_permission").takeIf { it.isNotBlank() && it != "null" },
-                    noMusic = obj.optBoolean("no_music", false),
-                    published = obj.optBoolean("published", false),
+                    noMusic = noMusic,
+                    published = rawPublished && noMusic,
                     featured = obj.optBoolean("featured", false),
                     sortOrder = obj.optInt("sort_order", 0),
+                    createdAt = obj.optString("created_at").takeIf { it.isNotBlank() && it != "null" },
+                    playCount = obj.optInt("play_count", 0),
+                )
+            )
+        }
+    }
+
+    private fun parseAnnouncements(arr: JSONArray): List<AppAnnouncement> = buildList {
+        for (i in 0 until arr.length()) {
+            val obj = arr.getJSONObject(i)
+            add(
+                AppAnnouncement(
+                    id = obj.optString("id", "ann-$i"),
+                    title = obj.optString("title", ""),
+                    message = obj.optString("message", ""),
+                    expiresAt = obj.optString("expires_at", ""),
+                    active = obj.optBoolean("active", true),
                     createdAt = obj.optString("created_at").takeIf { it.isNotBlank() && it != "null" },
                 )
             )

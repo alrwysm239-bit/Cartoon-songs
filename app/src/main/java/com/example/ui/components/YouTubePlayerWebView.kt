@@ -35,6 +35,7 @@ private val safeVideoIdRegex = Regex("^[a-zA-Z0-9_-]{11}$")
 fun YouTubePlayerWebView(
     videoId: String,
     shouldAutoPlay: Boolean,
+    initialSeekSeconds: Float = 0f,
     playPauseCommandId: Long,
     targetPlayingState: Boolean,
     seekCommandId: Long,
@@ -99,11 +100,8 @@ fun YouTubePlayerWebView(
         val wv = webViewRef ?: return@LaunchedEffect
         if (isPlayerReady && loadedVideoId != sanitizedVideoId) {
             loadedVideoId = sanitizedVideoId
-            val js = if (shouldAutoPlay) {
-                "if(window.appLoadVideo) window.appLoadVideo('$sanitizedVideoId', true);"
-            } else {
-                "if(window.appLoadVideo) window.appLoadVideo('$sanitizedVideoId', false);"
-            }
+            val startSec = initialSeekSeconds.toInt().coerceAtLeast(0)
+            val js = "if(window.appLoadVideo) window.appLoadVideo('$sanitizedVideoId', $shouldAutoPlay, $startSec);"
             wv.evaluateJavascript(js, null)
         }
     }
@@ -196,7 +194,11 @@ fun YouTubePlayerWebView(
                 addJavascriptInterface(bridge, "AndroidBridge")
 
                 loadedVideoId = sanitizedVideoId
-                val html = buildYouTubeIframeHtml(sanitizedVideoId, shouldAutoPlay)
+                val html = buildYouTubeIframeHtml(
+                    initialVideoId = sanitizedVideoId,
+                    autoPlay = shouldAutoPlay,
+                    startSeconds = initialSeekSeconds.toInt().coerceAtLeast(0),
+                )
                 // Critical: HTTPS baseUrl matching origin & strict-origin-when-cross-origin referrer avoids YouTube Error 153
                 loadDataWithBaseURL(
                     "https://anasheed.app/",
@@ -211,7 +213,11 @@ fun YouTubePlayerWebView(
     )
 }
 
-private fun buildYouTubeIframeHtml(initialVideoId: String, autoPlay: Boolean): String {
+private fun buildYouTubeIframeHtml(
+    initialVideoId: String,
+    autoPlay: Boolean,
+    startSeconds: Int,
+): String {
     val autoPlayInt = if (autoPlay) 1 else 0
     return """
         <!DOCTYPE html>
@@ -254,6 +260,7 @@ private fun buildYouTubeIframeHtml(initialVideoId: String, autoPlay: Boolean): S
                 host: 'https://www.youtube.com',
                 playerVars: {
                   autoplay: $autoPlayInt,
+                  start: $startSeconds,
                   playsinline: 1,
                   rel: 0,
                   controls: 1,
@@ -317,12 +324,13 @@ private fun buildYouTubeIframeHtml(initialVideoId: String, autoPlay: Boolean): S
               emitProgress();
             };
 
-            window.appLoadVideo = function(vid, autoPlay) {
+            window.appLoadVideo = function(vid, autoPlay, startSec) {
               if (!player) return;
+              var sec = Number(startSec) || 0;
               if (autoPlay) {
-                player.loadVideoById(vid);
+                player.loadVideoById({ videoId: vid, startSeconds: sec });
               } else {
-                player.cueVideoById(vid);
+                player.cueVideoById({ videoId: vid, startSeconds: sec });
               }
             };
           </script>

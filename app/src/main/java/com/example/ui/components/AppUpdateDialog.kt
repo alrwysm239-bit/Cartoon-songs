@@ -109,11 +109,19 @@ fun AppUpdateDialog(
                 }
 
                 if (update.releaseNotes.isNotBlank() && updateState.downloadStage == UpdateDownloadStage.IDLE) {
-                    Text(
-                        text = update.releaseNotes,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textSecondary,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = com.example.ui.theme.LocalAppStrings.current.whatsNewLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.yellow,
+                        )
+                        Text(
+                            text = update.releaseNotes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary,
+                        )
+                    }
                 }
 
                 when (updateState.downloadStage) {

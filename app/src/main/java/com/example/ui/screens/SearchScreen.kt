@@ -43,6 +43,7 @@ import com.example.data.model.UserPlaylist
 import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.SongListCard
 import com.example.ui.theme.LocalAppColors
+import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.NavyDeep
 
 @Composable
@@ -51,6 +52,7 @@ fun SearchScreen(
     songs: List<Song>,
     favoriteIds: List<String>,
     playlists: List<UserPlaylist>,
+    playbackPositions: Map<String, Float>,
     onPlaySong: (Song, List<Song>) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onAddSongToPlaylist: (String, String) -> Unit,
@@ -58,6 +60,7 @@ fun SearchScreen(
     bottomContentPadding: PaddingValues,
 ) {
     val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
     var query by remember { mutableStateOf("") }
     var selectedCategoryId by remember { mutableStateOf<String?>(null) }
     var playlistTargetSong by remember { mutableStateOf<Song?>(null) }
@@ -92,7 +95,7 @@ fun SearchScreen(
     ) {
         item {
             Text(
-                text = "البحث",
+                text = strings.searchTitle,
                 style = MaterialTheme.typography.headlineMedium,
                 color = if (colors.isDark) colors.yellow else NavyDeep,
             )
@@ -103,7 +106,7 @@ fun SearchScreen(
                 value = query,
                 onValueChange = { query = it },
                 placeholder = {
-                    Text("ابحث بالاسم، القسم، أو الكلمات المفتاحية...")
+                    Text(strings.searchPlaceholder)
                 },
                 leadingIcon = {
                     Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.yellow)
@@ -142,7 +145,7 @@ fun SearchScreen(
                 FilterChip(
                     selected = selectedCategoryId == null,
                     onClick = { selectedCategoryId = null },
-                    label = { Text("الكل", fontWeight = FontWeight.Bold) },
+                    label = { Text(strings.allFilter, fontWeight = FontWeight.Bold) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = colors.yellow,
                         selectedLabelColor = NavyDeep,
@@ -195,7 +198,7 @@ fun SearchScreen(
                             modifier = Modifier.size(48.dp),
                         )
                         Text(
-                            text = "لم نجد أناشيد مطابقة لبحثك",
+                            text = strings.noSearchResults,
                             style = MaterialTheme.typography.bodyLarge,
                             color = colors.textSecondary,
                         )
@@ -210,6 +213,7 @@ fun SearchScreen(
                     badgeColor = palette[index % palette.size],
                     categoryName = categoryById[song.categoryId]?.name,
                     isFavorite = song.id in favoriteIds,
+                    savedPositionSeconds = playbackPositions[song.id] ?: 0f,
                     onPlay = { onPlaySong(song, filteredSongs) },
                     onToggleFavorite = { onToggleFavorite(song.id) },
                     onAddToPlaylist = { playlistTargetSong = song },

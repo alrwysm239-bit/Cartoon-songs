@@ -105,15 +105,27 @@ val AppShapes = Shapes(
 fun AnasheedTheme(
     darkTheme: Boolean = true,
     fontScale: Float = 1.0f,
+    language: com.example.data.model.AppLanguage = com.example.data.model.AppLanguage.AR,
     content: @Composable () -> Unit,
 ) {
     val colorScheme = if (darkTheme) AppDarkColorScheme else AppLightColorScheme
     val extraColors = if (darkTheme) DarkExtraColors else LightExtraColors
     val typography = createAppTypography(fontScale)
+    val layoutDirection = if (language == com.example.data.model.AppLanguage.AR) {
+        LayoutDirection.Rtl
+    } else {
+        LayoutDirection.Ltr
+    }
+    val strings = if (language == com.example.data.model.AppLanguage.AR) {
+        ArabicStrings
+    } else {
+        EnglishStrings
+    }
 
     CompositionLocalProvider(
-        LocalLayoutDirection provides LayoutDirection.Rtl,
+        LocalLayoutDirection provides layoutDirection,
         LocalAppColors provides extraColors,
+        LocalAppStrings provides strings,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

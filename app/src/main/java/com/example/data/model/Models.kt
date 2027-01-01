@@ -1,24 +1,104 @@
 package com.example.data.model
 
+import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Immutable
+import com.example.R
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
-enum class FontScaleLevel(val labelAr: String, val scale: Float) {
-    SMALL("صغير", 0.9f),
-    MEDIUM("متوسط", 1.0f),
-    LARGE("كبير", 1.18f),
+enum class AppLanguage(val label: String) {
+    AR("العربية"),
+    EN("English"),
 }
 
-enum class SongSortOption(val labelAr: String) {
-    DEFAULT("الترتيب الافتراضي"),
-    MOST_PLAYED("الأكثر تشغيلاً"),
-    NEWEST("الأحدث"),
-    ALPHABETICAL("أبجدياً"),
+enum class FontScaleLevel(val labelAr: String, val labelEn: String, val scale: Float) {
+    SMALL("صغير", "Small", 0.9f),
+    MEDIUM("متوسط", "Medium", 1.0f),
+    LARGE("كبير", "Large", 1.18f),
+}
+
+enum class SongSortOption(val labelAr: String, val labelEn: String) {
+    DEFAULT("الترتيب الافتراضي", "Default"),
+    MOST_PLAYED("الأكثر تشغيلاً", "Most Played"),
+    NEWEST("الأحدث", "Newest"),
+    ALPHABETICAL("أبجدياً", "A-Z"),
 }
 
 enum class RepeatMode {
     OFF,
     ALL,
     ONE,
+}
+
+enum class KidAvatar(
+    val id: String,
+    val labelAr: String,
+    val labelEn: String,
+    @DrawableRes val drawableRes: Int,
+) {
+    STAR("star", "نجم الأناشيد", "Music Star", R.drawable.img_avatar_star_1798768003215),
+    OWL("owl", "البومة الذكية", "Clever Owl", R.drawable.img_avatar_owl_1798768003055),
+    ASTRONAUT("astronaut", "رائد الفضاء", "Space Explorer", R.drawable.img_avatar_astronaut_1798768003161),
+    CLOUD("cloud", "سحابة الفرح", "Happy Cloud", R.drawable.img_avatar_cloud_1798768003648);
+
+    companion object {
+        fun fromId(id: String?): KidAvatar =
+            entries.firstOrNull { it.id == id } ?: STAR
+    }
+}
+
+@Immutable
+data class KidProfile(
+    val name: String = "بطل الأناشيد",
+    val avatarId: String = KidAvatar.STAR.id,
+)
+
+enum class QuizBadge(
+    val id: String,
+    val titleAr: String,
+    val titleEn: String,
+    val descAr: String,
+    val descEn: String,
+    val requiredPoints: Int,
+) {
+    FIRST_STAR("first_star", "نجم البداية", "First Star", "أول إجابة صحيحة", "First correct answer", 10),
+    SMART_LISTENER("smart_listener", "مستمع ذكي", "Smart Listener", "جمع ٥٠ نقطة", "Reach 50 points", 50),
+    STREAK_HERO("streak_hero", "بطل السلسلة", "Streak Hero", "٣ إجابات متتالية", "3 correct in a row", 30),
+    NASHEED_MASTER("nasheed_master", "عبقري الأناشيد", "Nasheed Master", "جمع ١٢٠ نقطة", "Reach 120 points", 120),
+    CARTOON_FRIEND("cartoon_friend", "صديق الأناشيد", "Nasheed Friend", "جمع ٢٥٠ نقطة", "Reach 250 points", 250),
+}
+
+@Immutable
+data class QuizProgress(
+    val totalPoints: Int = 0,
+    val gamesPlayed: Int = 0,
+    val correctAnswers: Int = 0,
+    val currentStreak: Int = 0,
+    val bestStreak: Int = 0,
+    val earnedBadges: List<String> = emptyList(),
+)
+
+@Immutable
+data class DailyWatchEntry(
+    val date: String,
+    val seconds: Int,
+)
+
+@Immutable
+data class AppAnnouncement(
+    val id: String,
+    val title: String,
+    val message: String,
+    val expiresAt: String,
+    val active: Boolean = true,
+    val createdAt: String? = null,
+) {
+    fun isCurrentlyActive(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (!active) return false
+        val expiresMs = parseIsoTimestampMillis(expiresAt) ?: return false
+        return expiresMs > nowMillis
+    }
 }
 
 @Immutable
@@ -55,6 +135,7 @@ data class Song(
     val featured: Boolean = false,
     val sortOrder: Int = 0,
     val createdAt: String? = null,
+    val playCount: Int = 0,
     val localDurationSeconds: Int = 135,
 ) {
     val youtubeUrl: String
@@ -72,6 +153,12 @@ data class Song(
 
     val durationFormatted: String
         get() = formatDuration(localDurationSeconds)
+
+    fun isNewWithinDays(days: Int = 7, nowMillis: Long = System.currentTimeMillis()): Boolean {
+        val createdMillis = parseIsoTimestampMillis(createdAt) ?: return false
+        val windowMillis = days * 24L * 60L * 60L * 1000L
+        return createdMillis in (nowMillis - windowMillis)..(nowMillis + 3600_000L)
+    }
 }
 
 @Immutable
@@ -101,10 +188,17 @@ data class UserPlaylist(
 @Immutable
 data class AppSettings(
     val isDarkTheme: Boolean = true,
+    val language: AppLanguage = AppLanguage.AR,
     val fontScaleLevel: FontScaleLevel = FontScaleLevel.MEDIUM,
     val dailyLimitMinutes: Int = 0, // 0 means unlimited
     val watchedSecondsToday: Int = 0,
     val lastWatchDate: String = "",
+    val bedtimeEnabled: Boolean = false,
+    val bedtimeHour: Int = 21,
+    val bedtimeMinute: Int = 0,
+    val autoPlayNext: Boolean = true,
+    val hiddenCategoryIds: List<String> = emptyList(),
+    val hiddenSongIds: List<String> = emptyList(),
     val customParentPin: String? = null,
 )
 
@@ -126,4 +220,26 @@ fun toArabicDigits(input: String): String {
         }
     }
     return sb.toString()
+}
+
+fun parseIsoTimestampMillis(raw: String?): Long? {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    val patterns = listOf(
+        "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+        "yyyy-MM-dd'T'HH:mm:ssXXX",
+        "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+        "yyyy-MM-dd'T'HH:mm:ss'Z'",
+        "yyyy-MM-dd HH:mm:ss",
+        "yyyy-MM-dd",
+    )
+    for (pattern in patterns) {
+        val parsed = runCatching {
+            SimpleDateFormat(pattern, Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }.parse(trimmed)?.time
+        }.getOrNull()
+        if (parsed != null) return parsed
+    }
+    return null
 }

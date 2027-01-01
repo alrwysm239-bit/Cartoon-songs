@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -41,22 +42,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AppLanguage
 import com.example.data.model.Category
 import com.example.data.model.Song
 import com.example.data.model.SongSortOption
 import com.example.data.model.UserPlaylist
-import com.example.data.model.toArabicDigits
 import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.SongListCard
 import com.example.ui.components.parseHexColor
 import com.example.ui.theme.LocalAppColors
+import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.NavyDeep
+import com.example.ui.theme.formatLocalizedDigits
 
 @Composable
 fun CategoryScreen(
     category: Category,
     songs: List<Song>,
     playCounts: Map<String, Int>,
+    playbackPositions: Map<String, Float>,
     favoriteIds: List<String>,
     playlists: List<UserPlaylist>,
     onBack: () -> Unit,
@@ -68,6 +72,7 @@ fun CategoryScreen(
     bottomContentPadding: PaddingValues,
 ) {
     val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
     val categoryColor = parseHexColor(category.resolvedColorHex, colors.turquoise)
     var sortOption by remember { mutableStateOf(SongSortOption.DEFAULT) }
     var playlistTargetSong by remember { mutableStateOf<Song?>(null) }
@@ -75,169 +80,185 @@ fun CategoryScreen(
     val sortedSongs = remember(songs, sortOption, playCounts) {
         when (sortOption) {
             SongSortOption.DEFAULT -> songs.sortedBy { it.sortOrder }
-            SongSortOption.MOST_PLAYED -> songs.sortedByDescending { playCounts[it.id] ?: 0 }
+            SongSortOption.MOST_PLAYED -> songs.sortedByDescending { it.playCount + (playCounts[it.id] ?: 0) }
             SongSortOption.NEWEST -> songs.reversed()
             SongSortOption.ALPHABETICAL -> songs.sortedBy { it.title }
         }
     }
 
-    LazyColumn(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.navyBackground),
-        contentPadding = PaddingValues(
-            start = 18.dp,
-            end = 18.dp,
-            top = 10.dp,
-            bottom = bottomContentPadding.calculateBottomPadding() + 16.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.testTag("category_back_btn"),
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 960.dp),
+            contentPadding = PaddingValues(
+                start = 18.dp,
+                end = 18.dp,
+                top = 10.dp,
+                bottom = bottomContentPadding.calculateBottomPadding() + 16.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "رجوع",
-                        tint = colors.textPrimary,
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("category_back_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = strings.back,
+                            tint = colors.textPrimary,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = category.name,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = if (colors.isDark) colors.yellow else NavyDeep,
                     )
                 }
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = category.name,
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = if (colors.isDark) colors.yellow else NavyDeep,
-                )
             }
-        }
 
-        // Category Banner with Play All
-        item {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = categoryColor,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
+            // Category Banner with Play All
+            item {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = categoryColor,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = category.name,
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = NavyDeep,
+                            )
+                            Text(
+                                text = if (strings.language == AppLanguage.AR) {
+                                    "${formatLocalizedDigits(sortedSongs.size.toString(), strings.language)} أنشودة بدون موسيقى"
+                                } else {
+                                    "${sortedSongs.size} music-free nasheeds"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = NavyDeep.copy(alpha = 0.85f),
+                            )
+                        }
+
+                        Button(
+                            onClick = { if (sortedSongs.isNotEmpty()) onPlayAll(sortedSongs) },
+                            enabled = sortedSongs.isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = NavyDeep,
+                                contentColor = colors.yellow,
+                            ),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("category_play_all_btn"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(strings.playAll, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // Sort Options
+            item {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column {
-                        Text(
-                            text = category.name,
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = NavyDeep,
+                    SongSortOption.entries.forEach { option ->
+                        val selected = sortOption == option
+                        FilterChip(
+                            selected = selected,
+                            onClick = { sortOption = option },
+                            label = {
+                                Text(
+                                    text = if (strings.language == AppLanguage.AR) option.labelAr else option.labelEn,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.yellow,
+                                selectedLabelColor = NavyDeep,
+                                containerColor = colors.cardBackground,
+                                labelColor = colors.textSecondary,
+                            ),
+                            border = null,
+                            modifier = Modifier.testTag("sort_chip_${option.name}"),
                         )
-                        Text(
-                            text = "${toArabicDigits(sortedSongs.size.toString())} أنشودة بدون موسيقى",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = NavyDeep.copy(alpha = 0.85f),
-                        )
-                    }
-
-                    Button(
-                        onClick = { if (sortedSongs.isNotEmpty()) onPlayAll(sortedSongs) },
-                        enabled = sortedSongs.isNotEmpty(),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = NavyDeep,
-                            contentColor = colors.yellow,
-                        ),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("category_play_all_btn"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("تشغيل الكل", fontWeight = FontWeight.Bold)
                     }
                 }
             }
-        }
 
-        // Sort Options
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SongSortOption.entries.forEach { option ->
-                    val selected = sortOption == option
-                    FilterChip(
-                        selected = selected,
-                        onClick = { sortOption = option },
-                        label = {
-                            Text(
-                                text = option.labelAr,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            if (sortedSongs.isEmpty()) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicOff,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(48.dp),
                             )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = colors.yellow,
-                            selectedLabelColor = NavyDeep,
-                            containerColor = colors.cardBackground,
-                            labelColor = colors.textSecondary,
-                        ),
-                        border = null,
-                        modifier = Modifier.testTag("sort_chip_${option.name}"),
+                            Text(
+                                text = if (strings.language == AppLanguage.AR) {
+                                    "لا توجد أناشيد منشورة في هذا القسم حالياً"
+                                } else {
+                                    "No published nasheeds in this category yet"
+                                },
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = colors.textSecondary,
+                            )
+                        }
+                    }
+                }
+            } else {
+                itemsIndexed(sortedSongs, key = { _, item -> item.id }) { index, song ->
+                    val palette = listOf(colors.turquoise, colors.purple, colors.pink, colors.yellow)
+                    SongListCard(
+                        song = song,
+                        badgeColor = palette[index % palette.size],
+                        categoryName = category.name,
+                        isFavorite = song.id in favoriteIds,
+                        savedPositionSeconds = playbackPositions[song.id] ?: 0f,
+                        onPlay = { onPlaySong(song, sortedSongs) },
+                        onToggleFavorite = { onToggleFavorite(song.id) },
+                        onAddToPlaylist = { playlistTargetSong = song },
                     )
                 }
-            }
-        }
-
-        if (sortedSongs.isEmpty()) {
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 48.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MusicOff,
-                            contentDescription = null,
-                            tint = colors.textSecondary,
-                            modifier = Modifier.size(48.dp),
-                        )
-                        Text(
-                            text = "لا توجد أناشيد منشورة في هذا القسم حالياً",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = colors.textSecondary,
-                        )
-                    }
-                }
-            }
-        } else {
-            itemsIndexed(sortedSongs, key = { _, item -> item.id }) { index, song ->
-                val palette = listOf(colors.turquoise, colors.purple, colors.pink, colors.yellow)
-                SongListCard(
-                    song = song,
-                    badgeColor = palette[index % palette.size],
-                    categoryName = category.name,
-                    isFavorite = song.id in favoriteIds,
-                    onPlay = { onPlaySong(song, sortedSongs) },
-                    onToggleFavorite = { onToggleFavorite(song.id) },
-                    onAddToPlaylist = { playlistTargetSong = song },
-                )
             }
         }
     }

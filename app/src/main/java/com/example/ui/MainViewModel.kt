@@ -3,17 +3,22 @@ package com.example.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.local.LocalStorageRepository
 import com.example.data.model.AdminSession
+import com.example.data.model.AppAnnouncement
+import com.example.data.model.AppLanguage
 import com.example.data.model.AppSettings
 import com.example.data.model.Category
+import com.example.data.model.DailyWatchEntry
 import com.example.data.model.FontScaleLevel
+import com.example.data.model.KidProfile
+import com.example.data.model.QuizProgress
 import com.example.data.model.RepeatMode
 import com.example.data.model.ReportItem
 import com.example.data.model.Song
 import com.example.data.model.StarterCatalog
 import com.example.data.model.UserPlaylist
-import com.example.BuildConfig
 import com.example.data.network.AppUpdateInfo
 import com.example.data.network.AppUpdater
 import com.example.data.network.NetworkMonitor
@@ -24,14 +29,20 @@ import com.example.data.network.YouTubeOEmbedInfo
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import java.io.File
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 
 data class PlayerUiState(
@@ -40,6 +51,7 @@ data class PlayerUiState(
     val currentIndex: Int = 0,
     val isPlaying: Boolean = false,
     val currentSeconds: Float = 0f,
+    val initialSeekSeconds: Float = 0f,
     val durationSeconds: Float = 135f,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val isShuffle: Boolean = false,
@@ -69,6 +81,7 @@ data class CatalogUiState(
     val publishedSongs: List<Song> = emptyList(),
     val allAdminSongs: List<Song> = emptyList(),
     val reports: List<ReportItem> = emptyList(),
+    val announcements: List<AppAnnouncement> = emptyList(),
 ) {
     val songOfDay: Song?
         get() = publishedSongs.firstOrNull { it.featured } ?: publishedSongs.firstOrNull()
@@ -79,6 +92,7 @@ data class AdminUiState(
     val isAuthenticating: Boolean = false,
     val isSaving: Boolean = false,
     val isFetchingYouTubeMeta: Boolean = false,
+    val isImportingBatch: Boolean = false,
     val authError: String? = null,
     val statusMessage: String? = null,
     val fetchedYouTubeMeta: YouTubeOEmbedInfo? = null,
@@ -126,6 +140,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
+    private val _bedtimeOverrideActive = MutableStateFlow(false)
+
     val favoriteIds: StateFlow<List<String>> = localRepo.favoriteIdsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -138,6 +154,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val playlists: StateFlow<List<UserPlaylist>> = localRepo.playlistsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val kidProfile: StateFlow<KidProfile> = localRepo.kidProfileFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), KidProfile())
+
+    val quizProgress: StateFlow<QuizProgress> = localRepo.quizProgressFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), QuizProgress())
+
+    val playbackPositions: StateFlow<Map<String, Float>> = localRepo.playbackPositionsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val lastPlayedSongId: StateFlow<String?> = localRepo.lastPlayedSongIdFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val weeklyWatchHistory: StateFlow<List<DailyWatchEntry>> = localRepo.weeklyWatchHistoryFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val dismissedAnnouncementId: StateFlow<String?> = localRepo.dismissedAnnouncementIdFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
     val settings: StateFlow<AppSettings> = localRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
 
@@ -148,12 +182,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         s.dailyLimitMinutes > 0 && s.watchedSecondsToday >= s.dailyLimitMinutes * 60
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    val isBedtimeActive: StateFlow<Boolean> = settings.combine(_bedtimeOverrideActive) { s, overridden ->
+        if (!s.bedtimeEnabled || overridden) return@combine false
+        isCurrentTimeInBedtime(s.bedtimeHour, s.bedtimeMinute)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val visibleCategories: StateFlow<List<Category>> = _catalogState.combine(settings) { catState, s ->
+        catState.categories.filterNot { it.id in s.hiddenCategoryIds }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val visiblePublishedSongs: StateFlow<List<Song>> = _catalogState.combine(settings) { catState, s ->
+        catState.publishedSongs.filterNot { song ->
+            song.id in s.hiddenSongIds || (song.categoryId != null && song.categoryId in s.hiddenCategoryIds)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeAnnouncement: StateFlow<AppAnnouncement?> = _catalogState.combine(dismissedAnnouncementId) { catState, dismissedId ->
+        val now = System.currentTimeMillis()
+        catState.announcements.firstOrNull { ann ->
+            ann.id != dismissedId && ann.isCurrentlyActive(now)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
     val isSupabaseConfigured: Boolean
         get() = supabaseRepo.isConfigured
 
     private var sleepTimerJob: Job? = null
     private var watchTrackerJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private var lastSavedPositionSeconds: Float = 0f
 
     init {
         viewModelScope.launch {
@@ -178,6 +235,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _catalogState.update { it.copy(isLoading = true, errorMessage = null) }
 
+            val cachedAnn = localRepo.getCachedAnnouncements()
+
             if (!supabaseRepo.isConfigured) {
                 val starterCategories = StarterCatalog.categories
                 val starterSongs = StarterCatalog.songs
@@ -190,6 +249,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         categories = starterCategories,
                         publishedSongs = published,
                         allAdminSongs = starterSongs,
+                        announcements = cachedAnn,
                     )
                 }
                 ensureInitialPlayerSong(published)
@@ -198,11 +258,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val categoriesResult = supabaseRepo.fetchCategories()
             val songsResult = supabaseRepo.fetchPublishedSongs()
+            val announcementsResult = supabaseRepo.fetchActiveAnnouncements()
 
             if (categoriesResult.isSuccess && songsResult.isSuccess) {
                 val cats = categoriesResult.getOrThrow()
                 val songs = songsResult.getOrThrow()
+                val anns = announcementsResult.getOrElse { cachedAnn }
                 localRepo.saveCachedCatalog(cats, songs)
+                if (announcementsResult.isSuccess) {
+                    localRepo.saveCachedAnnouncements(anns)
+                }
                 _catalogState.update {
                     it.copy(
                         isLoading = false,
@@ -211,6 +276,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         isUsingStarterFallback = false,
                         categories = cats,
                         publishedSongs = songs,
+                        announcements = anns,
                     )
                 }
                 ensureInitialPlayerSong(songs)
@@ -226,6 +292,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             isUsingStarterFallback = false,
                             categories = cachedCats,
                             publishedSongs = cachedSongs,
+                            announcements = cachedAnn,
                         )
                     }
                     ensureInitialPlayerSong(cachedSongs)
@@ -242,6 +309,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             categories = StarterCatalog.categories,
                             publishedSongs = starterPublished,
                             allAdminSongs = StarterCatalog.songs,
+                            announcements = cachedAnn,
                         )
                     }
                     ensureInitialPlayerSong(starterPublished)
@@ -250,15 +318,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun ensureInitialPlayerSong(songs: List<Song>) {
+    private suspend fun ensureInitialPlayerSong(songs: List<Song>) {
         if (_playerState.value.currentSong == null && songs.isNotEmpty()) {
-            val hero = songs.firstOrNull { it.featured } ?: songs.first()
+            val savedLastId = localRepo.lastPlayedSongIdFlow.first()
+            val savedPos = savedLastId?.let { playbackPositions.value[it] } ?: 0f
+            val restored = savedLastId?.let { id -> songs.firstOrNull { it.id == id } }
+            val hero = restored ?: songs.firstOrNull { it.featured } ?: songs.first()
             val idx = songs.indexOfFirst { it.id == hero.id }.coerceAtLeast(0)
             _playerState.update {
                 it.copy(
                     currentSong = hero,
                     queue = songs,
                     currentIndex = idx,
+                    currentSeconds = savedPos,
+                    initialSeekSeconds = savedPos,
                     durationSeconds = hero.localDurationSeconds.toFloat().coerceAtLeast(1f),
                     isPlaying = false,
                 )
@@ -268,33 +341,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Playback Controls ---
 
-    fun playSong(song: Song, queue: List<Song> = _catalogState.value.publishedSongs) {
+    fun playSong(
+        song: Song,
+        queue: List<Song> = visiblePublishedSongs.value.ifEmpty { _catalogState.value.publishedSongs },
+        resumeFromSaved: Boolean = true,
+    ) {
         if (isDailyLimitReached.value) {
-            showMessage("انتهى وقت المشاهدة اليومي، يمكنك التمديد من الإعدادات")
+            showMessage("انتهى وقت المشاهدة اليومي، يمكنك التمديد من قفل الوالدين")
+            return
+        }
+        if (isBedtimeActive.value) {
+            showMessage("حان وقت النوم، يمكن للوالدين فتح التشغيل من قفل الوالدين")
             return
         }
         val effectiveQueue = if (queue.any { it.id == song.id }) queue else listOf(song) + queue
         val idx = effectiveQueue.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+        val savedPosition = if (resumeFromSaved) {
+            (playbackPositions.value[song.id] ?: 0f).takeIf { it >= 3f } ?: 0f
+        } else {
+            0f
+        }
+        lastSavedPositionSeconds = savedPosition
         _playerState.update {
             it.copy(
                 currentSong = song,
                 queue = effectiveQueue,
                 currentIndex = idx,
                 isPlaying = true,
-                currentSeconds = 0f,
+                currentSeconds = savedPosition,
+                initialSeekSeconds = savedPosition,
                 durationSeconds = song.localDurationSeconds.toFloat().coerceAtLeast(1f),
                 playerError = null,
             )
         }
         viewModelScope.launch {
             localRepo.recordPlayed(song.id)
+            supabaseRepo.incrementSongPlay(song.id)
         }
     }
 
     fun togglePlayPause() {
-        if (isDailyLimitReached.value && !_playerState.value.isPlaying) {
-            showMessage("انتهى وقت المشاهدة اليومي")
-            return
+        if (!_playerState.value.isPlaying) {
+            if (isDailyLimitReached.value) {
+                showMessage("انتهى وقت المشاهدة اليومي")
+                return
+            }
+            if (isBedtimeActive.value) {
+                showMessage("حان وقت النوم")
+                return
+            }
         }
         val nextTarget = !_playerState.value.isPlaying
         _playerState.update {
@@ -306,6 +401,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun pausePlayback() {
+        val curSong = _playerState.value.currentSong
+        val curSec = _playerState.value.currentSeconds
+        if (curSong != null && curSec > 2f) {
+            viewModelScope.launch {
+                localRepo.savePlaybackPosition(curSong.id, curSec)
+            }
+        }
         if (_playerState.value.isPlaying) {
             _playerState.update {
                 it.copy(
@@ -322,6 +424,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val queue = state.queue
         if (queue.isEmpty()) return
 
+        if (fromAutoEnd) {
+            state.currentSong?.let { finished ->
+                viewModelScope.launch { localRepo.clearPlaybackPosition(finished.id) }
+            }
+        }
+
         if (fromAutoEnd && state.repeatMode == RepeatMode.ONE && state.currentSong != null) {
             seekTo(0f)
             _playerState.update {
@@ -330,6 +438,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     playPauseCommandId = it.playPauseCommandId + 1,
                 )
             }
+            return
+        }
+
+        if (fromAutoEnd && !settings.value.autoPlayNext && state.repeatMode == RepeatMode.OFF) {
+            pausePlayback()
             return
         }
 
@@ -348,7 +461,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 rawNext
             }
         }
-        playSong(queue[nextIdx], queue)
+        playSong(queue[nextIdx], queue, resumeFromSaved = false)
     }
 
     fun playPrevious() {
@@ -360,16 +473,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val prevIdx = if (state.currentIndex - 1 < 0) queue.lastIndex else state.currentIndex - 1
-        playSong(queue[prevIdx], queue)
+        playSong(queue[prevIdx], queue, resumeFromSaved = false)
     }
 
     fun seekTo(seconds: Float) {
+        val safe = seconds.coerceAtLeast(0f)
         _playerState.update {
             it.copy(
-                currentSeconds = seconds.coerceAtLeast(0f),
-                pendingSeekSeconds = seconds.coerceAtLeast(0f),
+                currentSeconds = safe,
+                pendingSeekSeconds = safe,
                 seekCommandId = it.seekCommandId + 1,
             )
+        }
+        _playerState.value.currentSong?.let { cur ->
+            viewModelScope.launch { localRepo.savePlaybackPosition(cur.id, safe) }
         }
     }
 
@@ -393,13 +510,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onYouTubeStateChanged(playing: Boolean, currentSeconds: Float, durationSeconds: Float) {
+        val safeCur = currentSeconds.coerceAtLeast(0f)
         _playerState.update { state ->
             state.copy(
                 isPlaying = playing,
-                currentSeconds = currentSeconds.coerceAtLeast(0f),
+                currentSeconds = safeCur,
                 durationSeconds = if (durationSeconds > 1f) durationSeconds else state.durationSeconds,
                 playerError = null,
             )
+        }
+        val curSong = _playerState.value.currentSong
+        if (curSong != null && kotlin.math.abs(safeCur - lastSavedPositionSeconds) >= 5f) {
+            lastSavedPositionSeconds = safeCur
+            viewModelScope.launch {
+                localRepo.savePlaybackPosition(curSong.id, safeCur)
+            }
         }
     }
 
@@ -419,7 +544,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _playerState.update { it.copy(isPlaying = false, playerError = msg) }
     }
 
-    // --- Sleep Timer ---
+    // --- Sleep Timer & Bedtime ---
 
     fun setSleepTimerMinutes(minutes: Int?) {
         sleepTimerJob?.cancel()
@@ -455,13 +580,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     if (s.dailyLimitMinutes > 0 && s.watchedSecondsToday + 1 >= s.dailyLimitMinutes * 60) {
                         pausePlayback()
                         showMessage("وصلت للحد اليومي لوقت المشاهدة")
+                    } else if (isBedtimeActive.value) {
+                        pausePlayback()
+                        showMessage("حان وقت النوم")
                     }
                 }
             }
         }
     }
 
-    // --- Favorites & Playlists ---
+    fun unlockBedtimeTemporarily() {
+        _bedtimeOverrideActive.value = true
+        showMessage("تم تمديد وقت المشاهدة من الوالدين")
+    }
+
+    private fun isCurrentTimeInBedtime(hour: Int, minute: Int): Boolean {
+        val cal = Calendar.getInstance()
+        val nowMinutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val bedMinutes = hour * 60 + minute
+        val morningMinutes = 6 * 60
+        return if (bedMinutes >= morningMinutes) {
+            nowMinutes >= bedMinutes || nowMinutes < morningMinutes
+        } else {
+            nowMinutes in bedMinutes until morningMinutes
+        }
+    }
+
+    // --- Kid Profile & Quiz ---
+
+    fun saveKidProfile(name: String, avatarId: String) {
+        viewModelScope.launch {
+            localRepo.saveKidProfile(KidProfile(name = name, avatarId = avatarId))
+            showMessage("تم حفظ ملف الطفل")
+        }
+    }
+
+    fun recordQuizAnswer(isCorrect: Boolean) {
+        viewModelScope.launch {
+            localRepo.recordQuizAnswer(isCorrect)
+        }
+    }
+
+    fun dismissActiveAnnouncement(id: String) {
+        viewModelScope.launch {
+            localRepo.dismissAnnouncement(id)
+        }
+    }
+
+    // --- Favorites & Playlists (Create, Rename, Reorder, Delete) ---
 
     fun toggleFavorite(songId: String) {
         viewModelScope.launch {
@@ -480,6 +646,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             localRepo.savePlaylists(listOf(newList) + playlists.value)
             showMessage("تم إنشاء قائمة \"$clean\"")
+        }
+    }
+
+    fun renamePlaylist(playlistId: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val updated = playlists.value.map { pl ->
+                if (pl.id == playlistId) pl.copy(name = clean) else pl
+            }
+            localRepo.savePlaylists(updated)
+            showMessage("تم تغيير اسم القائمة إلى \"$clean\"")
+        }
+    }
+
+    fun movePlaylist(playlistId: String, delta: Int) {
+        viewModelScope.launch {
+            val list = playlists.value.toMutableList()
+            val idx = list.indexOfFirst { it.id == playlistId }
+            val targetIdx = idx + delta
+            if (idx >= 0 && targetIdx in list.indices) {
+                val item = list.removeAt(idx)
+                list.add(targetIdx, item)
+                localRepo.savePlaylists(list)
+            }
+        }
+    }
+
+    fun moveSongInPlaylist(playlistId: String, songId: String, delta: Int) {
+        viewModelScope.launch {
+            val updated = playlists.value.map { pl ->
+                if (pl.id != playlistId) {
+                    pl
+                } else {
+                    val ids = pl.songIds.toMutableList()
+                    val idx = ids.indexOf(songId)
+                    val targetIdx = idx + delta
+                    if (idx >= 0 && targetIdx in ids.indices) {
+                        val moved = ids.removeAt(idx)
+                        ids.add(targetIdx, moved)
+                        pl.copy(songIds = ids)
+                    } else {
+                        pl
+                    }
+                }
+            }
+            localRepo.savePlaylists(updated)
         }
     }
 
@@ -554,6 +767,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { localRepo.setThemeDark(isDark) }
     }
 
+    fun setLanguage(language: AppLanguage) {
+        viewModelScope.launch { localRepo.setLanguage(language) }
+    }
+
     fun setFontScale(level: FontScaleLevel) {
         viewModelScope.launch { localRepo.setFontScale(level) }
     }
@@ -562,9 +779,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { localRepo.setDailyLimitMinutes(minutes) }
     }
 
+    fun setBedtime(enabled: Boolean, hour: Int, minute: Int) {
+        _bedtimeOverrideActive.value = false
+        viewModelScope.launch { localRepo.setBedtime(enabled, hour, minute) }
+    }
+
+    fun setAutoPlayNext(enabled: Boolean) {
+        viewModelScope.launch { localRepo.setAutoPlayNext(enabled) }
+    }
+
+    fun toggleHiddenCategory(categoryId: String) {
+        viewModelScope.launch { localRepo.toggleHiddenCategory(categoryId) }
+    }
+
+    fun toggleHiddenSong(songId: String) {
+        viewModelScope.launch { localRepo.toggleHiddenSong(songId) }
+    }
+
     fun resetTodayWatchTime() {
         viewModelScope.launch {
             localRepo.resetTodayWatchTime()
+            _bedtimeOverrideActive.value = true
             showMessage("تم تصفير عداد المشاهدة اليومي")
         }
     }
@@ -612,9 +847,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val songsRes = supabaseRepo.fetchAllSongsAdmin(accessToken)
             val catsRes = supabaseRepo.fetchCategories()
             val reportsRes = supabaseRepo.fetchReportsAdmin(accessToken)
+            val annsRes = supabaseRepo.fetchAnnouncementsAdmin(accessToken)
             _catalogState.update { state ->
                 val allSongs = songsRes.getOrElse { state.allAdminSongs }
                 val cats = catsRes.getOrElse { state.categories }
+                val anns = annsRes.getOrElse { state.announcements }
                 val reports = reportsRes.getOrElse { state.reports }.map { rep ->
                     val matchedTitle = allSongs.firstOrNull { it.id == rep.songId }?.title ?: rep.songTitle
                     rep.copy(songTitle = matchedTitle)
@@ -624,6 +861,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     allAdminSongs = allSongs,
                     publishedSongs = allSongs.filter { it.published },
                     reports = reports,
+                    announcements = anns,
                 )
             }
         }
@@ -656,6 +894,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _adminState.update { it.copy(fetchedYouTubeMeta = null) }
     }
 
+    fun importPlaylistAsDrafts(playlistUrlOrId: String, categoryId: String?, onDone: () -> Unit) {
+        viewModelScope.launch {
+            val session = _adminState.value.session ?: return@launch
+            _adminState.update { it.copy(isImportingBatch = true, statusMessage = null) }
+            val res = YouTubeHelper.fetchPlaylistEntries(playlistUrlOrId)
+            if (res.isFailure) {
+                _adminState.update {
+                    it.copy(
+                        isImportingBatch = false,
+                        statusMessage = res.exceptionOrNull()?.message ?: "تعذر قراءة قائمة التشغيل",
+                    )
+                }
+                return@launch
+            }
+            val entries = res.getOrThrow()
+            insertImportedDrafts(session.accessToken, entries, categoryId, onDone)
+        }
+    }
+
+    fun importBatchLinksAsDrafts(rawLinksText: String, categoryId: String?, onDone: () -> Unit) {
+        viewModelScope.launch {
+            val session = _adminState.value.session ?: return@launch
+            _adminState.update { it.copy(isImportingBatch = true, statusMessage = null) }
+            val entries = YouTubeHelper.fetchBatchMetadata(rawLinksText)
+            if (entries.isEmpty()) {
+                _adminState.update {
+                    it.copy(
+                        isImportingBatch = false,
+                        statusMessage = "لم يتم العثور على روابط يوتيوب صالحة",
+                    )
+                }
+                return@launch
+            }
+            insertImportedDrafts(session.accessToken, entries, categoryId, onDone)
+        }
+    }
+
+    private suspend fun insertImportedDrafts(
+        accessToken: String,
+        entries: List<YouTubeOEmbedInfo>,
+        categoryId: String?,
+        onDone: () -> Unit,
+    ) {
+        val existingVideoIds = _catalogState.value.allAdminSongs.map { it.youtubeId }.toSet()
+        var order = (_catalogState.value.allAdminSongs.maxOfOrNull { it.sortOrder } ?: 0) + 1
+        var addedCount = 0
+
+        for (item in entries) {
+            if (item.videoId in existingVideoIds) continue
+            val draft = Song(
+                id = "",
+                categoryId = categoryId,
+                title = item.title.ifBlank { "نشيد (${item.videoId})" },
+                youtubeId = item.videoId,
+                thumbnailUrl = item.thumbnailUrl,
+                sourcePermission = if (item.authorName.isNotBlank()) "قناة: ${item.authorName} - مسودة مستوردة" else null,
+                noMusic = false,
+                published = false,
+                featured = false,
+                sortOrder = order++,
+            )
+            if (supabaseRepo.upsertSongAdmin(accessToken, draft, isNew = true).isSuccess) {
+                addedCount++
+            }
+        }
+        loadAdminDashboardData(accessToken)
+        _adminState.update {
+            it.copy(
+                isImportingBatch = false,
+                statusMessage = "تم استيراد $addedCount نشيد كمسودة (يتطلب تأكيد الخلو من الموسيقى قبل النشر)",
+            )
+        }
+        onDone()
+    }
+
     fun saveSongAdmin(song: Song, isNew: Boolean, onDone: () -> Unit) {
         if (song.published && !song.noMusic) {
             _adminState.update {
@@ -664,29 +977,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            val session = _adminState.value.session
-            if (session == null) {
-                val assignedId = if (isNew) "song-${UUID.randomUUID().toString().take(6)}" else song.id
-                val finalSong = song.copy(id = assignedId)
-                _catalogState.update { state ->
-                    val base = if (finalSong.featured) {
-                        state.allAdminSongs.map { it.copy(featured = false) }
-                    } else {
-                        state.allAdminSongs
-                    }
-                    val updatedAll = if (isNew) listOf(finalSong) + base else base.map {
-                        if (it.id == finalSong.id) finalSong else it
-                    }
-                    state.copy(
-                        allAdminSongs = updatedAll.sortedBy { it.sortOrder },
-                        publishedSongs = updatedAll.filter { it.published }.sortedBy { it.sortOrder },
-                    )
-                }
-                showMessage(if (isNew) "تمت إضافة النشيد (معاينة محلية)" else "تم تحديث النشيد")
-                onDone()
-                return@launch
-            }
-
+            val session = _adminState.value.session ?: return@launch
             _adminState.update { it.copy(isSaving = true, statusMessage = null) }
             val result = supabaseRepo.upsertSongAdmin(session.accessToken, song, isNew)
             if (result.isSuccess) {
@@ -706,18 +997,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteSongAdmin(songId: String) {
         viewModelScope.launch {
-            val session = _adminState.value.session
-            if (session == null) {
-                _catalogState.update { state ->
-                    val updatedAll = state.allAdminSongs.filterNot { it.id == songId }
-                    state.copy(
-                        allAdminSongs = updatedAll,
-                        publishedSongs = updatedAll.filter { it.published },
-                    )
-                }
-                showMessage("تم حذف النشيد")
-                return@launch
-            }
+            val session = _adminState.value.session ?: return@launch
             val result = supabaseRepo.deleteSongAdmin(session.accessToken, songId)
             if (result.isSuccess) {
                 loadAdminDashboardData(session.accessToken)
@@ -730,26 +1010,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveCategoryAdmin(category: Category, isNew: Boolean, onDone: () -> Unit) {
         viewModelScope.launch {
-            val session = _adminState.value.session
-            if (session == null) {
-                val finalCat = if (isNew) {
-                    category.copy(id = "cat-${UUID.randomUUID().toString().take(6)}")
-                } else {
-                    category
-                }
-                _catalogState.update { state ->
-                    val updated = if (isNew) {
-                        state.categories + finalCat
-                    } else {
-                        state.categories.map { if (it.id == finalCat.id) finalCat else it }
-                    }
-                    state.copy(categories = updated.sortedBy { it.sortOrder })
-                }
-                showMessage(if (isNew) "تمت إضافة القسم" else "تم تحديث القسم")
-                onDone()
-                return@launch
-            }
-
+            val session = _adminState.value.session ?: return@launch
             _adminState.update { it.copy(isSaving = true) }
             val result = supabaseRepo.upsertCategoryAdmin(session.accessToken, category, isNew)
             if (result.isSuccess) {
@@ -770,14 +1031,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteCategoryAdmin(categoryId: String) {
         viewModelScope.launch {
-            val session = _adminState.value.session
-            if (session == null) {
-                _catalogState.update { state ->
-                    state.copy(categories = state.categories.filterNot { it.id == categoryId })
-                }
-                showMessage("تم حذف القسم")
-                return@launch
-            }
+            val session = _adminState.value.session ?: return@launch
             val result = supabaseRepo.deleteCategoryAdmin(session.accessToken, categoryId)
             if (result.isSuccess) {
                 loadAdminDashboardData(session.accessToken)
@@ -790,20 +1044,109 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteReportAdmin(reportId: String) {
         viewModelScope.launch {
-            val session = _adminState.value.session
-            if (session == null) {
-                _catalogState.update { state ->
-                    state.copy(reports = state.reports.filterNot { it.id == reportId })
-                }
-                showMessage("تمت إزالة البلاغ")
-                return@launch
-            }
+            val session = _adminState.value.session ?: return@launch
             val res = supabaseRepo.deleteReportAdmin(session.accessToken, reportId)
             if (res.isSuccess) {
                 loadAdminDashboardData(session.accessToken)
                 showMessage("تمت إزالة البلاغ")
             } else {
                 showMessage(res.exceptionOrNull()?.message ?: "تعذر حذف البلاغ")
+            }
+        }
+    }
+
+    fun saveAnnouncementAdmin(announcement: AppAnnouncement, isNew: Boolean, onDone: () -> Unit) {
+        viewModelScope.launch {
+            val session = _adminState.value.session ?: return@launch
+            _adminState.update { it.copy(isSaving = true, statusMessage = null) }
+            val res = supabaseRepo.upsertAnnouncementAdmin(session.accessToken, announcement, isNew)
+            if (res.isSuccess) {
+                _adminState.update { it.copy(isSaving = false, statusMessage = "تم حفظ الإعلان") }
+                loadAdminDashboardData(session.accessToken)
+                onDone()
+            } else {
+                _adminState.update {
+                    it.copy(
+                        isSaving = false,
+                        statusMessage = res.exceptionOrNull()?.message ?: "تعذر حفظ الإعلان",
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteAnnouncementAdmin(announcementId: String) {
+        viewModelScope.launch {
+            val session = _adminState.value.session ?: return@launch
+            val res = supabaseRepo.deleteAnnouncementAdmin(session.accessToken, announcementId)
+            if (res.isSuccess) {
+                loadAdminDashboardData(session.accessToken)
+                showMessage("تم حذف الإعلان")
+            } else {
+                showMessage(res.exceptionOrNull()?.message ?: "تعذر حذف الإعلان")
+            }
+        }
+    }
+
+    fun buildBackupJson(): String {
+        val state = _catalogState.value
+        val songs = state.allAdminSongs.ifEmpty { state.publishedSongs }
+        return supabaseRepo.buildBackupJson(state.categories, songs, state.announcements)
+    }
+
+    fun importBackupJson(rawJson: String) {
+        viewModelScope.launch {
+            val session = _adminState.value.session ?: return@launch
+            val parsedRes = supabaseRepo.parseBackupJson(rawJson)
+            if (parsedRes.isFailure) {
+                _adminState.update {
+                    it.copy(statusMessage = parsedRes.exceptionOrNull()?.message ?: "ملف JSON غير صالح")
+                }
+                return@launch
+            }
+            val parsed = parsedRes.getOrThrow()
+            _adminState.update { it.copy(isSaving = true, statusMessage = "جاري استيراد النسخة الاحتياطية...") }
+
+            val catMap = mutableMapOf<String, String>()
+            val existingCats = supabaseRepo.fetchCategories().getOrElse { _catalogState.value.categories }
+            for (cat in parsed.categories) {
+                val match = existingCats.firstOrNull { it.name.equals(cat.name, ignoreCase = true) }
+                if (match != null) {
+                    catMap[cat.id] = match.id
+                } else {
+                    val created = supabaseRepo.upsertCategoryAdmin(session.accessToken, cat, isNew = true).getOrNull()
+                    if (created != null) catMap[cat.id] = created.id
+                }
+            }
+
+            val existingSongs = supabaseRepo.fetchAllSongsAdmin(session.accessToken).getOrElse { _catalogState.value.allAdminSongs }
+            val existingYoutubeIds = existingSongs.map { it.youtubeId }.toSet()
+            var importedSongs = 0
+            for (song in parsed.songs) {
+                if (song.youtubeId in existingYoutubeIds) continue
+                val mappedCat = song.categoryId?.let { catMap[it] ?: it }
+                val safeSong = song.copy(
+                    categoryId = mappedCat,
+                    published = song.published && song.noMusic,
+                )
+                if (supabaseRepo.upsertSongAdmin(session.accessToken, safeSong, isNew = true).isSuccess) {
+                    importedSongs++
+                }
+            }
+
+            var importedAnnouncements = 0
+            for (ann in parsed.announcements) {
+                if (supabaseRepo.upsertAnnouncementAdmin(session.accessToken, ann, isNew = true).isSuccess) {
+                    importedAnnouncements++
+                }
+            }
+
+            loadAdminDashboardData(session.accessToken)
+            _adminState.update {
+                it.copy(
+                    isSaving = false,
+                    statusMessage = "تم استيراد $importedSongs نشيد و $importedAnnouncements إعلان بنجاح",
+                )
             }
         }
     }
@@ -970,7 +1313,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onInstallPermissionReturned() {
-        val apkFile = _updateState.value.downloadedApkFile ?: return
         val ctx = getApplication<Application>()
         if (AppUpdater.canRequestPackageInstalls(ctx)) {
             _updateState.update {
@@ -1027,6 +1369,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
                 errorMessage = null,
             )
+        }
+    }
+
+    companion object {
+        fun futureExpiryIso(daysAhead: Int): String {
+            val ms = System.currentTimeMillis() + daysAhead * 24L * 60L * 60L * 1000L
+            val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+            return sdf.format(Date(ms))
         }
     }
 }

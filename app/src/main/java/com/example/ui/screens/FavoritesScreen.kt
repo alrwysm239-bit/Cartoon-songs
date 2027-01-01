@@ -20,7 +20,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
@@ -47,14 +50,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AppLanguage
 import com.example.data.model.Category
 import com.example.data.model.Song
 import com.example.data.model.UserPlaylist
-import com.example.data.model.toArabicDigits
 import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.SongListCard
 import com.example.ui.theme.LocalAppColors
+import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.NavyDeep
+import com.example.ui.theme.formatLocalizedDigits
 
 @Composable
 fun FavoritesScreen(
@@ -62,9 +67,13 @@ fun FavoritesScreen(
     allSongs: List<Song>,
     favoriteIds: List<String>,
     playlists: List<UserPlaylist>,
+    playbackPositions: Map<String, Float>,
     onPlaySong: (Song, List<Song>) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onCreatePlaylist: (String) -> Unit,
+    onRenamePlaylist: (String, String) -> Unit,
+    onMovePlaylist: (String, Int) -> Unit,
+    onMoveSongInPlaylist: (String, String, Int) -> Unit,
     onDeletePlaylist: (String) -> Unit,
     onAddSongToPlaylist: (String, String) -> Unit,
     onRemoveSongFromPlaylist: (String, String) -> Unit,
@@ -72,9 +81,12 @@ fun FavoritesScreen(
     bottomContentPadding: PaddingValues,
 ) {
     val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Favorites, 1 = Playlists
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
+    var renamingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
+    var renameInput by remember { mutableStateOf("") }
     var expandedPlaylistId by remember { mutableStateOf<String?>(null) }
     var playlistTargetSong by remember { mutableStateOf<Song?>(null) }
 
@@ -98,7 +110,7 @@ fun FavoritesScreen(
     ) {
         item {
             Text(
-                text = "المفضلة والقوائم",
+                text = strings.favoritesAndPlaylists,
                 style = MaterialTheme.typography.headlineMedium,
                 color = if (colors.isDark) colors.yellow else NavyDeep,
             )
@@ -115,7 +127,9 @@ fun FavoritesScreen(
                     modifier = Modifier.padding(6.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    listOf("المفضلة (${toArabicDigits(favoriteSongs.size.toString())})", "قوائم التشغيل (${toArabicDigits(playlists.size.toString())})").forEachIndexed { idx, label ->
+                    val favLabel = "${strings.favoritesTab} (${formatLocalizedDigits(favoriteSongs.size.toString(), strings.language)})"
+                    val plLabel = "${strings.playlistsTab} (${formatLocalizedDigits(playlists.size.toString(), strings.language)})"
+                    listOf(favLabel, plLabel).forEachIndexed { idx, label ->
                         val active = selectedTab == idx
                         Surface(
                             modifier = Modifier
@@ -160,7 +174,7 @@ fun FavoritesScreen(
                                 modifier = Modifier.size(48.dp),
                             )
                             Text(
-                                text = "لم تضف أي أناشيد للمفضلة بعد",
+                                text = if (strings.language == AppLanguage.AR) "لم تضف أي أناشيد للمفضلة بعد" else "No favorites added yet",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = colors.textSecondary,
                             )
@@ -175,6 +189,7 @@ fun FavoritesScreen(
                         badgeColor = palette[index % palette.size],
                         categoryName = categoryById[song.categoryId]?.name,
                         isFavorite = true,
+                        savedPositionSeconds = playbackPositions[song.id] ?: 0f,
                         onPlay = { onPlaySong(song, favoriteSongs) },
                         onToggleFavorite = { onToggleFavorite(song.id) },
                         onAddToPlaylist = { playlistTargetSong = song },
@@ -197,7 +212,7 @@ fun FavoritesScreen(
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("إنشاء قائمة تشغيل جديدة", fontWeight = FontWeight.Bold)
+                    Text(strings.createPlaylist, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -220,7 +235,11 @@ fun FavoritesScreen(
                                 modifier = Modifier.size(48.dp),
                             )
                             Text(
-                                text = "أنشئ قوائم تشغيل خاصة بأطفالك وتحفظ في الجهاز",
+                                text = if (strings.language == AppLanguage.AR) {
+                                    "أنشئ قوائم تشغيل خاصة بأطفالك وتحفظ في الجهاز"
+                                } else {
+                                    "Create kid playlists saved locally on device"
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textSecondary,
                                 textAlign = TextAlign.Center,
@@ -229,7 +248,7 @@ fun FavoritesScreen(
                     }
                 }
             } else {
-                playlists.forEach { playlist ->
+                playlists.forEachIndexed { plIdx, playlist ->
                     val plSongs = playlist.songIds.mapNotNull { songMap[it] }
                     val isExpanded = expandedPlaylistId == playlist.id
 
@@ -261,7 +280,7 @@ fun FavoritesScreen(
                                             tint = Color.White,
                                         )
                                     }
-                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = playlist.name,
@@ -269,9 +288,42 @@ fun FavoritesScreen(
                                             color = colors.textPrimary,
                                         )
                                         Text(
-                                            text = "${toArabicDigits(plSongs.size.toString())} أنشودة",
+                                            text = formatLocalizedDigits(plSongs.size.toString(), strings.language),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.textSecondary,
+                                        )
+                                    }
+                                    if (plIdx > 0) {
+                                        IconButton(onClick = { onMovePlaylist(playlist.id, -1) }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ArrowUpward,
+                                                contentDescription = null,
+                                                tint = colors.textSecondary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                    if (plIdx < playlists.lastIndex) {
+                                        IconButton(onClick = { onMovePlaylist(playlist.id, 1) }) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ArrowDownward,
+                                                contentDescription = null,
+                                                tint = colors.textSecondary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            renamingPlaylist = playlist
+                                            renameInput = playlist.name
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Edit,
+                                            contentDescription = strings.renamePlaylist,
+                                            tint = colors.turquoise,
+                                            modifier = Modifier.size(20.dp),
                                         )
                                     }
                                     if (plSongs.isNotEmpty()) {
@@ -280,7 +332,7 @@ fun FavoritesScreen(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.PlayArrow,
-                                                contentDescription = "تشغيل القائمة",
+                                                contentDescription = strings.playAll,
                                                 tint = colors.yellow,
                                             )
                                         }
@@ -290,7 +342,7 @@ fun FavoritesScreen(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Delete,
-                                            contentDescription = "حذف القائمة",
+                                            contentDescription = null,
                                             tint = colors.pink,
                                         )
                                     }
@@ -300,20 +352,24 @@ fun FavoritesScreen(
                                     Spacer(modifier = Modifier.height(10.dp))
                                     if (plSongs.isEmpty()) {
                                         Text(
-                                            text = "القائمة فارغة، اضغط على أيقونة الإضافة بجانب أي نشيد لإضافته هنا",
+                                            text = if (strings.language == AppLanguage.AR) {
+                                                "القائمة فارغة، اضغط على أيقونة الإضافة بجانب أي نشيد لإضافته هنا"
+                                            } else {
+                                                "Playlist is empty. Tap the + button next to any nasheed to add it."
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.textSecondary,
                                         )
                                     } else {
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            plSongs.forEach { song ->
+                                            plSongs.forEachIndexed { sIdx, song ->
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .clip(RoundedCornerShape(14.dp))
                                                         .background(colors.cardElevated)
                                                         .clickable { onPlaySong(song, plSongs) }
-                                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                        .padding(horizontal = 12.dp, vertical = 6.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.SpaceBetween,
                                                 ) {
@@ -323,6 +379,30 @@ fun FavoritesScreen(
                                                         color = colors.textPrimary,
                                                         modifier = Modifier.weight(1f),
                                                     )
+                                                    if (sIdx > 0) {
+                                                        IconButton(
+                                                            onClick = { onMoveSongInPlaylist(playlist.id, song.id, -1) },
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.ArrowUpward,
+                                                                contentDescription = null,
+                                                                tint = colors.textSecondary,
+                                                                modifier = Modifier.size(18.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                    if (sIdx < plSongs.lastIndex) {
+                                                        IconButton(
+                                                            onClick = { onMoveSongInPlaylist(playlist.id, song.id, 1) },
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.ArrowDownward,
+                                                                contentDescription = null,
+                                                                tint = colors.textSecondary,
+                                                                modifier = Modifier.size(18.dp),
+                                                            )
+                                                        }
+                                                    }
                                                     IconButton(
                                                         onClick = {
                                                             onRemoveSongFromPlaylist(playlist.id, song.id)
@@ -330,8 +410,8 @@ fun FavoritesScreen(
                                                     ) {
                                                         Icon(
                                                             imageVector = Icons.Rounded.Delete,
-                                                            contentDescription = "إزالة من القائمة",
-                                                            tint = colors.textSecondary,
+                                                            contentDescription = null,
+                                                            tint = colors.pink,
                                                             modifier = Modifier.size(18.dp),
                                                         )
                                                     }
@@ -352,12 +432,12 @@ fun FavoritesScreen(
         AlertDialog(
             onDismissRequest = { showNewPlaylistDialog = false },
             containerColor = colors.cardBackground,
-            title = { Text("قائمة تشغيل جديدة", color = colors.yellow) },
+            title = { Text(strings.createPlaylist, color = colors.yellow) },
             text = {
                 OutlinedTextField(
                     value = newPlaylistName,
                     onValueChange = { newPlaylistName = it },
-                    label = { Text("اسم القائمة (مثلاً: أناشيد النوم)") },
+                    label = { Text(if (strings.language == AppLanguage.AR) "اسم القائمة" else "Playlist name") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -373,12 +453,47 @@ fun FavoritesScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.yellow, contentColor = NavyDeep),
                 ) {
-                    Text("إنشاء", fontWeight = FontWeight.Bold)
+                    Text(strings.save, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showNewPlaylistDialog = false }) {
-                    Text("إلغاء", color = colors.textSecondary)
+                    Text(strings.cancel, color = colors.textSecondary)
+                }
+            },
+        )
+    }
+
+    renamingPlaylist?.let { targetPl ->
+        AlertDialog(
+            onDismissRequest = { renamingPlaylist = null },
+            containerColor = colors.cardBackground,
+            title = { Text(strings.renamePlaylist, color = colors.yellow) },
+            text = {
+                OutlinedTextField(
+                    value = renameInput,
+                    onValueChange = { renameInput = it },
+                    label = { Text(if (strings.language == AppLanguage.AR) "الاسم الجديد" else "New name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (renameInput.isNotBlank()) {
+                            onRenamePlaylist(targetPl.id, renameInput)
+                            renamingPlaylist = null
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.yellow, contentColor = NavyDeep),
+                ) {
+                    Text(strings.save, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingPlaylist = null }) {
+                    Text(strings.cancel, color = colors.textSecondary)
                 }
             },
         )

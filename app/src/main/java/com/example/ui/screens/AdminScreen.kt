@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -26,10 +29,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -65,15 +74,22 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.data.model.AppAnnouncement
+import com.example.data.model.AppLanguage
 import com.example.data.model.Category
 import com.example.data.model.Song
-import com.example.data.model.toArabicDigits
 import com.example.data.network.YouTubeHelper
 import com.example.ui.AdminUiState
 import com.example.ui.CatalogUiState
 import com.example.ui.components.parseHexColor
 import com.example.ui.theme.LocalAppColors
+import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.NavyDeep
+import com.example.ui.theme.formatLocalizedDigits
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 
 @Composable
 fun AdminScreen(
@@ -90,26 +106,77 @@ fun AdminScreen(
     onSaveCategory: (Category, Boolean, () -> Unit) -> Unit,
     onDeleteCategory: (String) -> Unit,
     onDeleteReport: (String) -> Unit,
+    onImportPlaylist: (String, String?, () -> Unit) -> Unit,
+    onImportBatchLinks: (String, String?, () -> Unit) -> Unit,
+    onSaveAnnouncement: (AppAnnouncement, Boolean, () -> Unit) -> Unit,
+    onDeleteAnnouncement: (String) -> Unit,
+    onBuildBackupJson: () -> String,
+    onImportBackupJson: (String) -> Unit,
+    onShowMessage: (String) -> Unit,
     bottomContentPadding: PaddingValues,
 ) {
     val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
+    val context = LocalContext.current
     val isAuthorized = adminState.session != null
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0=Songs, 1=Categories, 2=Reports
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=Songs, 1=Categories, 2=Reports, 3=Announcements
     var editingSong by remember { mutableStateOf<Song?>(null) }
     var isNewSong by remember { mutableStateOf(false) }
     var editingCategory by remember { mutableStateOf<Category?>(null) }
     var isNewCategory by remember { mutableStateOf(false) }
+    var showBatchImportDialog by remember { mutableStateOf(false) }
+    var editingAnnouncement by remember { mutableStateOf<AppAnnouncement?>(null) }
+    var isNewAnnouncement by remember { mutableStateOf(false) }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val jsonText = onBuildBackupJson()
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(jsonText.toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                onShowMessage(
+                    if (strings.language == AppLanguage.AR) "تم تصدير النسخة الاحتياطية JSON" else "Backup exported",
+                )
+            }.onFailure { err ->
+                onShowMessage(err.message ?: "Export failed")
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    input.bufferedReader(Charsets.UTF_8).readText()
+                }.orEmpty()
+            }.onSuccess { raw ->
+                if (raw.isNotBlank()) {
+                    onImportBackupJson(raw)
+                }
+            }.onFailure { err ->
+                onShowMessage(err.message ?: "Import failed")
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.navyBackground),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Header matching mockup ("لوحة التحكم")
+        // Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .widthIn(max = 960.dp)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
@@ -120,12 +187,12 @@ fun AdminScreen(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "رجوع",
+                    contentDescription = strings.back,
                     tint = colors.textPrimary,
                 )
             }
             Text(
-                text = "لوحة التحكم",
+                text = if (strings.language == AppLanguage.AR) "لوحة التحكم" else "Admin Dashboard",
                 style = MaterialTheme.typography.headlineMedium,
                 color = if (colors.isDark) colors.yellow else NavyDeep,
             )
@@ -136,7 +203,7 @@ fun AdminScreen(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Logout,
-                        contentDescription = "تسجيل الخروج",
+                        contentDescription = if (strings.language == AppLanguage.AR) "تسجيل الخروج" else "Sign Out",
                         tint = colors.pink,
                     )
                 }
@@ -146,19 +213,30 @@ fun AdminScreen(
         }
 
         if (!isAuthorized) {
-            AdminLoginContent(
-                adminState = adminState,
-                isSupabaseConfigured = isSupabaseConfigured,
-                onSignIn = onSignIn,
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 620.dp),
+            ) {
+                AdminLoginContent(
+                    adminState = adminState,
+                    isSupabaseConfigured = isSupabaseConfigured,
+                    onSignIn = onSignIn,
+                )
+            }
             return
         }
 
         val songsList = catalog.allAdminSongs.ifEmpty { catalog.publishedSongs }
         val draftsCount = songsList.count { !it.published }
+        val topPlayedSongs = remember(songsList) {
+            songsList.sortedByDescending { it.playCount }.take(5)
+        }
 
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 960.dp),
             contentPadding = PaddingValues(
                 start = 18.dp,
                 end = 18.dp,
@@ -184,34 +262,103 @@ fun AdminScreen(
                 }
             }
 
-            // 3 Stat Cards matching mockup (الأناشيد - الأقسام - المسودات)
+            // 3 Stat Cards
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     AdminStatCard(
-                        value = toArabicDigits(songsList.size.toString()),
-                        label = "الأناشيد",
+                        value = formatLocalizedDigits(songsList.size.toString(), strings.language),
+                        label = if (strings.language == AppLanguage.AR) "الأناشيد" else "Songs",
                         valueColor = colors.turquoise,
                         modifier = Modifier.weight(1f),
                     )
                     AdminStatCard(
-                        value = toArabicDigits(catalog.categories.size.toString()),
-                        label = "الأقسام",
+                        value = formatLocalizedDigits(catalog.categories.size.toString(), strings.language),
+                        label = if (strings.language == AppLanguage.AR) "الأقسام" else "Categories",
                         valueColor = colors.yellow,
                         modifier = Modifier.weight(1f),
                     )
                     AdminStatCard(
-                        value = toArabicDigits(draftsCount.toString()),
-                        label = "المسودات",
+                        value = formatLocalizedDigits(draftsCount.toString(), strings.language),
+                        label = if (strings.language == AppLanguage.AR) "المسودات" else "Drafts",
                         valueColor = colors.pink,
                         modifier = Modifier.weight(1f),
                     )
                 }
             }
 
-            // Primary Yellow CTA Button matching mockup ("+ إضافة نشيد جديد")
+            // Anonymous Most Played Stats Card
+            if (topPlayedSongs.isNotEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = colors.cardBackground,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_most_played_stats_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.TrendingUp,
+                                    contentDescription = null,
+                                    tint = colors.turquoise,
+                                )
+                                Column {
+                                    Text(
+                                        text = if (strings.language == AppLanguage.AR) {
+                                            "الأكثر تشغيلاً (عدّاد إجمالي بدون بيانات شخصية)"
+                                        } else {
+                                            "Most Played (Anonymous Aggregate Counter)"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary,
+                                    )
+                                }
+                            }
+                            topPlayedSongs.forEachIndexed { idx, s ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "${formatLocalizedDigits((idx + 1).toString(), strings.language)}. ${s.title}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = colors.cardElevated,
+                                    ) {
+                                        Text(
+                                            text = formatLocalizedDigits(s.playCount.toString(), strings.language),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.yellow,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Primary Yellow CTA Button ("+ إضافة نشيد جديد")
             item {
                 Button(
                     onClick = {
@@ -244,24 +391,98 @@ fun AdminScreen(
                     Icon(Icons.Rounded.Add, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "إضافة نشيد جديد",
+                        text = if (strings.language == AppLanguage.AR) "إضافة نشيد جديد" else "Add New Nasheed",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
                 }
             }
 
-            // Admin Tabs: الأناشيد - الأقسام - البلاغات
+            // Batch Import & JSON Backup Actions
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    listOf(
-                        "الأناشيد",
-                        "الأقسام",
-                        "البلاغات (${toArabicDigits(catalog.reports.size.toString())})",
-                    ).forEachIndexed { idx, label ->
+                    OutlinedButton(
+                        onClick = { showBatchImportDialog = true },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .height(48.dp)
+                            .testTag("admin_batch_import_btn"),
+                    ) {
+                        Icon(Icons.Rounded.PlaylistAdd, contentDescription = null, tint = colors.turquoise, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (strings.language == AppLanguage.AR) "استيراد قائمة/روابط" else "Batch Import",
+                            color = colors.turquoise,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { exportBackupLauncher.launch("anasheed-backup.json") },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("admin_export_json_btn"),
+                    ) {
+                        Icon(Icons.Rounded.Upload, contentDescription = null, tint = colors.yellow, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (strings.language == AppLanguage.AR) "تصدير JSON" else "Export",
+                            color = colors.yellow,
+                            maxLines = 1,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { importBackupLauncher.launch(arrayOf("application/json", "text/*")) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("admin_import_json_btn"),
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, tint = colors.purple, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (strings.language == AppLanguage.AR) "استيراد JSON" else "Import",
+                            color = colors.purple,
+                            maxLines = 1,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+            }
+
+            // Admin Tabs: Songs - Categories - Reports - Announcements
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val tabs = if (strings.language == AppLanguage.AR) {
+                        listOf(
+                            "الأناشيد",
+                            "الأقسام",
+                            "البلاغات (${formatLocalizedDigits(catalog.reports.size.toString(), strings.language)})",
+                            "الإعلانات (${formatLocalizedDigits(catalog.announcements.size.toString(), strings.language)})",
+                        )
+                    } else {
+                        listOf(
+                            "Songs",
+                            "Categories",
+                            "Reports (${catalog.reports.size})",
+                            "Notices (${catalog.announcements.size})",
+                        )
+                    }
+                    tabs.forEachIndexed { idx, label ->
                         val active = selectedTab == idx
                         FilterChip(
                             selected = active,
@@ -274,9 +495,7 @@ fun AdminScreen(
                                 labelColor = colors.textSecondary,
                             ),
                             border = null,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("admin_tab_$idx"),
+                            modifier = Modifier.testTag("admin_tab_$idx"),
                         )
                     }
                 }
@@ -301,7 +520,11 @@ fun AdminScreen(
                                     color = if (song.published) colors.turquoise else colors.pink,
                                 ) {
                                     Text(
-                                        text = if (song.published) "منشور" else "مسودة",
+                                        text = if (song.published) {
+                                            if (strings.language == AppLanguage.AR) "منشور" else "Live"
+                                        } else {
+                                            if (strings.language == AppLanguage.AR) "مسودة" else "Draft"
+                                        },
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = if (song.published) NavyDeep else Color.White,
@@ -319,8 +542,22 @@ fun AdminScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    val playText = formatLocalizedDigits(song.playCount.toString(), strings.language)
+                                    val orderText = formatLocalizedDigits(song.sortOrder.toString(), strings.language)
                                     Text(
-                                        text = if (song.featured) "★ نشيد اليوم • ترتيب ${toArabicDigits(song.sortOrder.toString())}" else "ترتيب ${toArabicDigits(song.sortOrder.toString())}",
+                                        text = if (song.featured) {
+                                            if (strings.language == AppLanguage.AR) {
+                                                "★ نشيد اليوم • تشغيل: $playText • ترتيب $orderText"
+                                            } else {
+                                                "★ Featured • Plays: $playText • #$orderText"
+                                            }
+                                        } else {
+                                            if (strings.language == AppLanguage.AR) {
+                                                "تشغيل: $playText • ترتيب $orderText"
+                                            } else {
+                                                "Plays: $playText • #$orderText"
+                                            }
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = if (song.featured) colors.yellow else colors.textSecondary,
                                     )
@@ -333,7 +570,7 @@ fun AdminScreen(
                                 ) {
                                     Icon(
                                         imageVector = if (song.featured) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                                        contentDescription = "نشيد اليوم",
+                                        contentDescription = strings.songOfDay,
                                         tint = if (song.featured) colors.yellow else colors.textSecondary,
                                     )
                                 }
@@ -347,7 +584,7 @@ fun AdminScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Edit,
-                                        contentDescription = "تعديل",
+                                        contentDescription = "Edit",
                                         tint = colors.turquoise,
                                     )
                                 }
@@ -355,7 +592,7 @@ fun AdminScreen(
                                 IconButton(onClick = { onDeleteSong(song.id) }) {
                                     Icon(
                                         imageVector = Icons.Rounded.Delete,
-                                        contentDescription = "حذف",
+                                        contentDescription = "Delete",
                                         tint = colors.pink,
                                     )
                                 }
@@ -381,7 +618,11 @@ fun AdminScreen(
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.turquoise)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("إضافة قسم جديد", color = colors.turquoise, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = if (strings.language == AppLanguage.AR) "إضافة قسم جديد" else "Add Category",
+                                color = colors.turquoise,
+                                fontWeight = FontWeight.Bold,
+                            )
                         }
                     }
                     items(catalog.categories, key = { it.id }) { cat ->
@@ -411,7 +652,7 @@ fun AdminScreen(
                                         color = colors.textPrimary,
                                     )
                                     Text(
-                                        text = "ترتيب: ${toArabicDigits(cat.sortOrder.toString())}",
+                                        text = "${if (strings.language == AppLanguage.AR) "ترتيب:" else "Order:"} ${formatLocalizedDigits(cat.sortOrder.toString(), strings.language)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.textSecondary,
                                     )
@@ -420,10 +661,10 @@ fun AdminScreen(
                                     isNewCategory = false
                                     editingCategory = cat
                                 }) {
-                                    Icon(Icons.Rounded.Edit, contentDescription = "تعديل القسم", tint = colors.turquoise)
+                                    Icon(Icons.Rounded.Edit, contentDescription = "Edit Category", tint = colors.turquoise)
                                 }
                                 IconButton(onClick = { onDeleteCategory(cat.id) }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "حذف القسم", tint = colors.pink)
+                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete Category", tint = colors.pink)
                                 }
                             }
                         }
@@ -440,7 +681,7 @@ fun AdminScreen(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = "لا توجد بلاغات حالياً",
+                                    text = if (strings.language == AppLanguage.AR) "لا توجد بلاغات حالياً" else "No reports right now",
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = colors.textSecondary,
                                 )
@@ -478,9 +719,120 @@ fun AdminScreen(
                                     IconButton(onClick = { onDeleteReport(report.id) }) {
                                         Icon(
                                             imageVector = Icons.Rounded.Delete,
-                                            contentDescription = "إزالة البلاغ",
+                                            contentDescription = "Delete Report",
                                             tint = colors.pink,
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                3 -> {
+                    item {
+                        OutlinedButton(
+                            onClick = {
+                                val defaultExpiry = futureIsoDateDays(7)
+                                isNewAnnouncement = true
+                                editingAnnouncement = AppAnnouncement(
+                                    id = "",
+                                    title = "",
+                                    message = "",
+                                    expiresAt = defaultExpiry,
+                                    active = true,
+                                )
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_add_announcement_btn"),
+                        ) {
+                            Icon(Icons.Rounded.Campaign, contentDescription = null, tint = colors.purple)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (strings.language == AppLanguage.AR) "إضافة إعلان جديد" else "Add Announcement",
+                                color = colors.purple,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    if (catalog.announcements.isEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 32.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (strings.language == AppLanguage.AR) "لا توجد إعلانات مسجلة" else "No announcements yet",
+                                    color = colors.textSecondary,
+                                )
+                            }
+                        }
+                    } else {
+                        items(catalog.announcements, key = { it.id }) { ann ->
+                            val isActiveNow = ann.isCurrentlyActive()
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = colors.cardBackground,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = ann.title,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = colors.textPrimary,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = if (isActiveNow) colors.turquoise else colors.cardElevated,
+                                            ) {
+                                                Text(
+                                                    text = if (isActiveNow) {
+                                                        if (strings.language == AppLanguage.AR) "ساري" else "Active"
+                                                    } else {
+                                                        if (strings.language == AppLanguage.AR) "منتهي/معطل" else "Expired"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (isActiveNow) NavyDeep else colors.textSecondary,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = ann.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.textSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${if (strings.language == AppLanguage.AR) "ينتهي:" else "Expires:"} ${ann.expiresAt.take(10)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.yellow,
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        isNewAnnouncement = false
+                                        editingAnnouncement = ann
+                                    }) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = "Edit Notice", tint = colors.turquoise)
+                                    }
+                                    IconButton(onClick = { onDeleteAnnouncement(ann.id) }) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = "Delete Notice", tint = colors.pink)
                                     }
                                 }
                             }
@@ -519,6 +871,337 @@ fun AdminScreen(
             },
         )
     }
+
+    if (showBatchImportDialog) {
+        BatchImportDialog(
+            categories = catalog.categories,
+            isImporting = adminState.isImportingBatch,
+            onDismiss = { showBatchImportDialog = false },
+            onImportPlaylist = { url, catId ->
+                onImportPlaylist(url, catId) {
+                    showBatchImportDialog = false
+                }
+            },
+            onImportBatchLinks = { lines, catId ->
+                onImportBatchLinks(lines, catId) {
+                    showBatchImportDialog = false
+                }
+            },
+        )
+    }
+
+    editingAnnouncement?.let { initialAnn ->
+        AnnouncementEditorDialog(
+            initial = initialAnn,
+            isNew = isNewAnnouncement,
+            onDismiss = { editingAnnouncement = null },
+            onSave = { updated ->
+                onSaveAnnouncement(updated, isNewAnnouncement) {
+                    editingAnnouncement = null
+                }
+            },
+        )
+    }
+}
+
+private fun futureIsoDateDays(days: Int): String {
+    val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+    cal.add(Calendar.DAY_OF_YEAR, days)
+    val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+    return fmt.format(cal.time)
+}
+
+@Composable
+private fun BatchImportDialog(
+    categories: List<Category>,
+    isImporting: Boolean,
+    onDismiss: () -> Unit,
+    onImportPlaylist: (String, String?) -> Unit,
+    onImportBatchLinks: (String, String?) -> Unit,
+) {
+    val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
+    var mode by remember { mutableIntStateOf(0) } // 0 = Playlist RSS, 1 = Multi-line links
+    var playlistUrl by remember { mutableStateOf("") }
+    var multiLinksText by remember { mutableStateOf("") }
+    var selectedCategoryId by remember { mutableStateOf(categories.firstOrNull()?.id) }
+
+    AlertDialog(
+        onDismissRequest = { if (!isImporting) onDismiss() },
+        containerColor = colors.cardBackground,
+        title = {
+            Text(
+                text = if (strings.language == AppLanguage.AR) {
+                    "استيراد كمسودات (بدون مفتاح API)"
+                } else {
+                    "Import as Drafts (No API Key)"
+                },
+                color = colors.yellow,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = mode == 0,
+                        onClick = { mode = 0 },
+                        label = {
+                            Text(if (strings.language == AppLanguage.AR) "رابط قائمة تشغيل" else "Playlist URL")
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colors.turquoise,
+                            selectedLabelColor = NavyDeep,
+                            containerColor = colors.cardElevated,
+                            labelColor = colors.textSecondary,
+                        ),
+                        border = null,
+                        modifier = Modifier.weight(1f),
+                    )
+                    FilterChip(
+                        selected = mode == 1,
+                        onClick = { mode = 1 },
+                        label = {
+                            Text(if (strings.language == AppLanguage.AR) "عدة روابط" else "Multiple Links")
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colors.turquoise,
+                            selectedLabelColor = NavyDeep,
+                            containerColor = colors.cardElevated,
+                            labelColor = colors.textSecondary,
+                        ),
+                        border = null,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                if (mode == 0) {
+                    OutlinedTextField(
+                        value = playlistUrl,
+                        onValueChange = { playlistUrl = it },
+                        label = {
+                            Text(
+                                if (strings.language == AppLanguage.AR) {
+                                    "رابط قائمة تشغيل يوتيوب أو list=..."
+                                } else {
+                                    "YouTube Playlist URL or ID"
+                                },
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        text = if (strings.language == AppLanguage.AR) {
+                            "يقرأ القائمة العامة عبر خلاصة يوتيوب الرسمية RSS وتُحفظ كمسودات حتى تؤكد أنها بدون موسيقى."
+                        } else {
+                            "Reads public playlist feeds without any secret key and saves all entries as drafts."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = multiLinksText,
+                        onValueChange = { multiLinksText = it },
+                        label = {
+                            Text(
+                                if (strings.language == AppLanguage.AR) {
+                                    "ضع رابطاً في كل سطر"
+                                } else {
+                                    "One YouTube link or ID per line"
+                                },
+                            )
+                        },
+                        minLines = 4,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Text(
+                    text = if (strings.language == AppLanguage.AR) "القسم المستهدف:" else "Target Category:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary,
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    categories.forEach { cat ->
+                        FilterChip(
+                            selected = selectedCategoryId == cat.id,
+                            onClick = { selectedCategoryId = cat.id },
+                            label = { Text(cat.name) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = colors.yellow,
+                                selectedLabelColor = NavyDeep,
+                                containerColor = colors.cardElevated,
+                                labelColor = colors.textSecondary,
+                            ),
+                            border = null,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (mode == 0) {
+                        onImportPlaylist(playlistUrl, selectedCategoryId)
+                    } else {
+                        onImportBatchLinks(multiLinksText, selectedCategoryId)
+                    }
+                },
+                enabled = !isImporting && (if (mode == 0) playlistUrl.isNotBlank() else multiLinksText.isNotBlank()),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.yellow, contentColor = NavyDeep),
+            ) {
+                if (isImporting) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), color = NavyDeep)
+                } else {
+                    Text(
+                        text = if (strings.language == AppLanguage.AR) "استيراد كمسودات" else "Import Drafts",
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { if (!isImporting) onDismiss() }) {
+                Text(strings.cancel, color = colors.textSecondary)
+            }
+        },
+    )
+}
+
+@Composable
+private fun AnnouncementEditorDialog(
+    initial: AppAnnouncement,
+    isNew: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (AppAnnouncement) -> Unit,
+) {
+    val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
+    var title by remember { mutableStateOf(initial.title) }
+    var message by remember { mutableStateOf(initial.message) }
+    var expiresAt by remember { mutableStateOf(initial.expiresAt) }
+    var active by remember { mutableStateOf(initial.active) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.cardBackground,
+        title = {
+            Text(
+                text = if (isNew) {
+                    if (strings.language == AppLanguage.AR) "إعلان جديد داخل التطبيق" else "New In-App Notice"
+                } else {
+                    if (strings.language == AppLanguage.AR) "تعديل الإعلان" else "Edit Notice"
+                },
+                color = colors.yellow,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text(if (strings.language == AppLanguage.AR) "عنوان الإعلان" else "Title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = message,
+                    onValueChange = { message = it },
+                    label = { Text(if (strings.language == AppLanguage.AR) "نص الإعلان" else "Message") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = if (strings.language == AppLanguage.AR) "مدة الانتهاء السريعة:" else "Quick Expiration:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1, 3, 7, 30).forEach { days ->
+                        FilterChip(
+                            selected = false,
+                            onClick = { expiresAt = futureIsoDateDays(days) },
+                            label = {
+                                Text(
+                                    if (strings.language == AppLanguage.AR) "+${formatLocalizedDigits(days.toString(), strings.language)}ي" else "+${days}d",
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = colors.cardElevated,
+                                labelColor = colors.turquoise,
+                            ),
+                            border = null,
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = expiresAt,
+                    onValueChange = { expiresAt = it },
+                    label = { Text(if (strings.language == AppLanguage.AR) "تاريخ الانتهاء (ISO)" else "Expires At (ISO)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (strings.language == AppLanguage.AR) "تفعيل الإعلان" else "Active",
+                        color = colors.textPrimary,
+                    )
+                    Switch(checked = active, onCheckedChange = { active = it })
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (title.isNotBlank() && message.isNotBlank() && expiresAt.isNotBlank()) {
+                        onSave(
+                            initial.copy(
+                                title = title.trim(),
+                                message = message.trim(),
+                                expiresAt = expiresAt.trim(),
+                                active = active,
+                            )
+                        )
+                    }
+                },
+                enabled = title.isNotBlank() && message.isNotBlank() && expiresAt.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.yellow, contentColor = NavyDeep),
+            ) {
+                Text(strings.save, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(strings.cancel, color = colors.textSecondary)
+            }
+        },
+    )
 }
 
 @Composable
@@ -561,6 +1244,7 @@ private fun AdminLoginContent(
     onSignIn: (String, String) -> Unit,
 ) {
     val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
 
@@ -581,12 +1265,16 @@ private fun AdminLoginContent(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "تسجيل دخول المشرف",
+                    text = if (strings.language == AppLanguage.AR) "تسجيل دخول المشرف" else "Admin Sign In",
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.yellow,
                 )
                 Text(
-                    text = "الدخول مسموح فقط للحسابات المسجلة في جدول admins عبر Supabase Auth.",
+                    text = if (strings.language == AppLanguage.AR) {
+                        "الدخول مسموح فقط للحسابات المسجلة في جدول admins عبر Supabase Auth."
+                    } else {
+                        "Access is restricted to accounts registered in public.admins via Supabase Auth."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                 )
@@ -594,7 +1282,7 @@ private fun AdminLoginContent(
                 OutlinedTextField(
                     value = email,
                     onValueChange = { email = it },
-                    label = { Text("البريد الإلكتروني") },
+                    label = { Text(if (strings.language == AppLanguage.AR) "البريد الإلكتروني" else "Email") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                     modifier = Modifier.fillMaxWidth().testTag("admin_email_input"),
@@ -603,7 +1291,7 @@ private fun AdminLoginContent(
                 OutlinedTextField(
                     value = password,
                     onValueChange = { password = it },
-                    label = { Text("كلمة المرور") },
+                    label = { Text(if (strings.language == AppLanguage.AR) "كلمة المرور" else "Password") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -631,7 +1319,10 @@ private fun AdminLoginContent(
                     if (adminState.isAuthenticating) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), color = NavyDeep)
                     } else {
-                        Text("دخول", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (strings.language == AppLanguage.AR) "دخول" else "Sign In",
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
             }
@@ -648,12 +1339,20 @@ private fun AdminLoginContent(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "يلزم إعداد Supabase لتسجيل دخول الأدمن",
+                        text = if (strings.language == AppLanguage.AR) {
+                            "يلزم إعداد Supabase لتسجيل دخول الأدمن"
+                        } else {
+                            "Supabase configuration required for admin access"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.pink,
                     )
                     Text(
-                        text = "أضف SUPABASE_URL و SUPABASE_ANON_KEY في لوحة Secrets، ثم أنشئ حساب المشرف وأضفه في جدول public.admins.",
+                        text = if (strings.language == AppLanguage.AR) {
+                            "أضف SUPABASE_URL و SUPABASE_ANON_KEY في لوحة Secrets، ثم أنشئ حساب المشرف وأضفه في جدول public.admins."
+                        } else {
+                            "Configure SUPABASE_URL and SUPABASE_ANON_KEY in Secrets, then add your admin user ID to public.admins."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textPrimary,
                     )
@@ -674,6 +1373,7 @@ private fun SongEditorDialog(
     onSave: (Song) -> Unit,
 ) {
     val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
     var title by remember { mutableStateOf(initialSong.title) }
     var youtubeInput by remember {
         mutableStateOf(
@@ -915,12 +1615,12 @@ private fun SongEditorDialog(
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = colors.yellow, contentColor = NavyDeep),
             ) {
-                Text("حفظ", fontWeight = FontWeight.Bold)
+                Text(strings.save, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("إلغاء", color = colors.textSecondary)
+                Text(strings.cancel, color = colors.textSecondary)
             }
         },
     )
@@ -934,6 +1634,7 @@ private fun CategoryEditorDialog(
     onSave: (Category) -> Unit,
 ) {
     val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
     var name by remember { mutableStateOf(initialCategory.name) }
     var colorHex by remember { mutableStateOf(initialCategory.resolvedColorHex) }
     var sortOrder by remember { mutableStateOf(initialCategory.sortOrder.toString()) }
@@ -969,7 +1670,7 @@ private fun CategoryEditorDialog(
                         val selected = colorHex.equals(hex, ignoreCase = true)
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .background(c)
                                 .clickable { colorHex = hex },
@@ -998,12 +1699,12 @@ private fun CategoryEditorDialog(
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = colors.yellow, contentColor = NavyDeep),
             ) {
-                Text("حفظ", fontWeight = FontWeight.Bold)
+                Text(strings.save, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("إلغاء", color = colors.textSecondary)
+                Text(strings.cancel, color = colors.textSecondary)
             }
         },
     )

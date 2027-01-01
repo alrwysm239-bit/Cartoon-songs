@@ -1,18 +1,21 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,6 +23,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -38,6 +43,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -54,18 +62,30 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.data.model.AppAnnouncement
+import com.example.data.model.AppLanguage
+import com.example.data.model.KidAvatar
+import com.example.data.model.KidProfile
 import com.example.data.model.Song
+import com.example.data.model.formatDuration
 import com.example.data.model.toArabicDigits
 import com.example.ui.theme.LocalAppColors
+import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.NavyDeep
+import com.example.ui.theme.formatLocalizedDigits
 import kotlin.random.Random
 
 fun normalizeDigitsToAscii(input: String): String {
@@ -94,14 +114,24 @@ fun parseHexColor(hex: String, fallback: Color): Color {
 
 enum class BottomNavTab(
     val route: String,
-    val label: String,
     val icon: ImageVector,
     val tag: String,
 ) {
-    HOME("home", "الرئيسية", Icons.Rounded.Home, "nav_home"),
-    SEARCH("search", "بحث", Icons.Rounded.Search, "nav_search"),
-    FAVORITES("favorites", "المفضلة", Icons.Rounded.Favorite, "nav_favorites"),
-    SETTINGS("settings", "الإعدادات", Icons.Rounded.Settings, "nav_settings"),
+    HOME("home", Icons.Rounded.Home, "nav_home"),
+    SEARCH("search", Icons.Rounded.Search, "nav_search"),
+    FAVORITES("favorites", Icons.Rounded.Favorite, "nav_favorites"),
+    SETTINGS("settings", Icons.Rounded.Settings, "nav_settings");
+
+    @Composable
+    fun localizedLabel(): String {
+        val strings = LocalAppStrings.current
+        return when (this) {
+            HOME -> strings.navHome
+            SEARCH -> strings.navSearch
+            FAVORITES -> strings.navFavorites
+            SETTINGS -> strings.navSettings
+        }
+    }
 }
 
 @Composable
@@ -130,6 +160,7 @@ fun AnasheedBottomBar(
         ) {
             BottomNavTab.entries.forEach { tab ->
                 val selected = currentRoute == tab.route
+                val label = tab.localizedLabel()
                 val tint = if (selected) {
                     if (colors.isDark) colors.yellow else NavyDeep
                 } else {
@@ -158,13 +189,13 @@ fun AnasheedBottomBar(
                 ) {
                     Icon(
                         imageVector = tab.icon,
-                        contentDescription = tab.label,
+                        contentDescription = label,
                         tint = tint,
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = tab.label,
+                        text = label,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         color = tint,
@@ -178,17 +209,180 @@ fun AnasheedBottomBar(
 }
 
 @Composable
+fun AnasheedNavigationRail(
+    currentRoute: String,
+    onNavigate: (BottomNavTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAppColors.current
+    NavigationRail(
+        modifier = modifier
+            .fillMaxHeight()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+        containerColor = colors.navPillBackground,
+    ) {
+        Spacer(modifier = Modifier.height(16.dp))
+        BottomNavTab.entries.forEach { tab ->
+            val selected = currentRoute == tab.route
+            val label = tab.localizedLabel()
+            NavigationRailItem(
+                selected = selected,
+                onClick = { onNavigate(tab) },
+                icon = {
+                    Icon(
+                        imageVector = tab.icon,
+                        contentDescription = label,
+                    )
+                },
+                label = {
+                    Text(
+                        text = label,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                colors = NavigationRailItemDefaults.colors(
+                    selectedIconColor = NavyDeep,
+                    selectedTextColor = if (colors.isDark) colors.yellow else NavyDeep,
+                    indicatorColor = colors.yellow,
+                    unselectedIconColor = colors.textSecondary,
+                    unselectedTextColor = colors.textSecondary,
+                ),
+                modifier = Modifier.testTag("rail_${tab.tag}"),
+            )
+        }
+    }
+}
+
+@Composable
+fun KidAvatarImage(
+    avatarId: String,
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val avatar = KidAvatar.fromId(avatarId)
+    val previewPainter = if (LocalInspectionMode.current) {
+        painterResource(avatar.drawableRes)
+    } else {
+        null
+    }
+    AsyncImage(
+        model = avatar.drawableRes,
+        contentDescription = avatar.labelAr,
+        placeholder = previewPainter,
+        error = previewPainter,
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape),
+    )
+}
+
+@Composable
+fun KidProfileDialog(
+    initialProfile: KidProfile,
+    onDismiss: () -> Unit,
+    onSave: (name: String, avatarId: String) -> Unit,
+) {
+    val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
+    var name by remember { mutableStateOf(initialProfile.name) }
+    var selectedAvatarId by remember { mutableStateOf(initialProfile.avatarId) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.cardBackground,
+        title = {
+            Text(strings.kidProfileTitle, color = colors.yellow)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { if (it.length <= 28) name = it },
+                    label = { Text(strings.kidNameLabel) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("kid_profile_name_input"),
+                )
+                Text(
+                    text = strings.chooseAvatar,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textSecondary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    KidAvatar.entries.forEach { avatar ->
+                        val selected = selectedAvatarId == avatar.id
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { selectedAvatarId = avatar.id }
+                                .padding(6.dp)
+                                .testTag("avatar_option_${avatar.id}"),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .clip(CircleShape)
+                                    .border(
+                                        width = if (selected) 3.dp else 0.dp,
+                                        color = if (selected) colors.yellow else Color.Transparent,
+                                        shape = CircleShape,
+                                    ),
+                            ) {
+                                KidAvatarImage(avatarId = avatar.id, size = 58.dp)
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = if (strings.language == AppLanguage.AR) avatar.labelAr else avatar.labelEn,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) colors.yellow else colors.textSecondary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(name, selectedAvatarId) },
+                colors = ButtonDefaults.buttonColors(containerColor = colors.yellow, contentColor = NavyDeep),
+                modifier = Modifier.testTag("kid_profile_save_btn"),
+            ) {
+                Text(strings.save, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(strings.cancel, color = colors.textSecondary)
+            }
+        },
+    )
+}
+
+@Composable
 fun SongListCard(
     song: Song,
     badgeColor: Color,
     categoryName: String?,
     isFavorite: Boolean,
+    savedPositionSeconds: Float = 0f,
     onPlay: () -> Unit,
     onToggleFavorite: (() -> Unit)? = null,
     onAddToPlaylist: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
+    val isNewSong = remember(song.createdAt) { song.isNewWithinDays(7) }
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -205,7 +399,6 @@ fun SongListCard(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Play icon square badge matching the mockup
             Box(
                 modifier = Modifier
                     .size(48.dp)
@@ -222,7 +415,7 @@ fun SongListCard(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "تشغيل ${song.title}",
+                        contentDescription = song.title,
                         tint = NavyDeep,
                         modifier = Modifier.size(18.dp),
                     )
@@ -232,20 +425,40 @@ fun SongListCard(
             Spacer(modifier = Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = song.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = song.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (isNewSong) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = colors.pink,
+                        ) {
+                            Text(
+                                text = strings.newBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(2.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = toArabicDigits(song.durationFormatted),
+                        text = formatLocalizedDigits(song.durationFormatted, strings.language),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary,
                     )
@@ -259,6 +472,15 @@ fun SongListCard(
                         )
                     }
                 }
+                if (savedPositionSeconds >= 3f) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "${strings.resumeLabel} ${formatLocalizedDigits(formatDuration(savedPositionSeconds.toInt()), strings.language)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.yellow,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
 
             if (onAddToPlaylist != null) {
@@ -268,7 +490,7 @@ fun SongListCard(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                        contentDescription = "إضافة لقائمة تشغيل",
+                        contentDescription = strings.playlistsTab,
                         tint = colors.textSecondary,
                         modifier = Modifier.size(22.dp),
                     )
@@ -282,7 +504,7 @@ fun SongListCard(
                 ) {
                     Icon(
                         imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = if (isFavorite) "إزالة من المفضلة" else "إضافة للمفضلة",
+                        contentDescription = strings.favorite,
                         tint = if (isFavorite) colors.pink else colors.textSecondary,
                         modifier = Modifier.size(22.dp),
                     )
@@ -302,6 +524,7 @@ fun MiniPlayerBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -328,7 +551,7 @@ fun MiniPlayerBar(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "المشغل",
+                    contentDescription = strings.playerTitle,
                     tint = Color.White,
                     modifier = Modifier.size(22.dp),
                 )
@@ -344,7 +567,7 @@ fun MiniPlayerBar(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "بدون موسيقى • ${toArabicDigits(song.durationFormatted)}",
+                    text = "${strings.noMusic} • ${formatLocalizedDigits(song.durationFormatted, strings.language)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.turquoise,
                     maxLines = 1,
@@ -363,7 +586,7 @@ fun MiniPlayerBar(
                 ) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "إيقاف مؤقت" else "تشغيل",
+                        contentDescription = null,
                         tint = NavyDeep,
                         modifier = Modifier.size(20.dp),
                     )
@@ -375,9 +598,66 @@ fun MiniPlayerBar(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = "التالي",
+                    contentDescription = strings.next,
                     tint = colors.textPrimary,
                     modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AnnouncementBanner(
+    announcement: AppAnnouncement,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAppColors.current
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = colors.purple.copy(alpha = 0.25f),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(colors.purple),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Campaign,
+                    contentDescription = announcement.title,
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = announcement.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.yellow,
+                )
+                Text(
+                    text = announcement.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textPrimary,
+                )
+            }
+            IconButton(onClick = onDismiss) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
                 )
             }
         }
@@ -392,6 +672,7 @@ fun OfflineAndErrorBanner(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
     if (!isOffline && errorMessage.isNullOrBlank()) return
 
     Surface(
@@ -409,14 +690,18 @@ fun OfflineAndErrorBanner(
         ) {
             Icon(
                 imageVector = Icons.Rounded.WifiOff,
-                contentDescription = "حالة الاتصال",
+                contentDescription = null,
                 tint = if (isOffline) colors.pink else colors.yellow,
                 modifier = Modifier.size(22.dp),
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
                 text = if (isOffline) {
-                    "لا يوجد اتصال بالإنترنت — تشغيل يوتيوب يحتاج اتصالاً بالشبكة"
+                    if (strings.language == AppLanguage.AR) {
+                        "لا يوجد اتصال بالإنترنت — تم عرض القائمة المحفوظة مؤقتاً"
+                    } else {
+                        "Offline mode — showing cached nasheed list"
+                    }
                 } else {
                     errorMessage.orEmpty()
                 },
@@ -427,7 +712,7 @@ fun OfflineAndErrorBanner(
             IconButton(onClick = onRetry, modifier = Modifier.testTag("retry_catalog_btn")) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "إعادة المحاولة",
+                    contentDescription = null,
                     tint = colors.yellow,
                     modifier = Modifier.size(20.dp),
                 )
@@ -444,6 +729,7 @@ fun ParentalGateDialog(
     onUnlocked: () -> Unit,
 ) {
     val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -463,7 +749,11 @@ fun ParentalGateDialog(
             keyboardController?.hide()
             onUnlocked()
         } else {
-            errorText = "الإجابة غير صحيحة، حاول مرة أخرى"
+            errorText = if (strings.language == AppLanguage.AR) {
+                "الإجابة غير صحيحة، حاول مرة أخرى"
+            } else {
+                "Incorrect answer, please try again"
+            }
             a = Random.nextInt(3, 10)
             b = Random.nextInt(3, 10)
             answerInput = ""
@@ -516,8 +806,13 @@ fun ParentalGateDialog(
                     color = colors.cardElevated,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
+                    val prompt = if (strings.language == AppLanguage.AR) {
+                        "للمتابعة، ما حاصل ضرب:  ${toArabicDigits(a.toString())} × ${toArabicDigits(b.toString())} ؟"
+                    } else {
+                        "To continue, what is $a × $b ?"
+                    }
                     Text(
-                        text = "للمتابعة، ما حاصل ضرب:  ${toArabicDigits(a.toString())} × ${toArabicDigits(b.toString())} ؟",
+                        text = prompt,
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.textPrimary,
                         modifier = Modifier.padding(14.dp),
@@ -526,7 +821,6 @@ fun ParentalGateDialog(
                 OutlinedTextField(
                     value = answerInput,
                     onValueChange = { raw ->
-                        // Accept both Arabic (٠-٩ / ۰-۹) and English (0-9) digits
                         val filtered = raw.filter { ch ->
                             ch in '0'..'9' || ch in '\u0660'..'\u0669' || ch in '\u06F0'..'\u06F9'
                         }
@@ -536,7 +830,15 @@ fun ParentalGateDialog(
                         }
                     },
                     singleLine = true,
-                    label = { Text("اكتب الناتج (أرقام عربية أو إنجليزية)") },
+                    label = {
+                        Text(
+                            if (strings.language == AppLanguage.AR) {
+                                "اكتب الناتج (أرقام عربية أو إنجليزية)"
+                            } else {
+                                "Enter answer"
+                            },
+                        )
+                    },
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Number,
                         imeAction = ImeAction.Done,
@@ -566,7 +868,10 @@ fun ParentalGateDialog(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.testTag("parental_gate_submit"),
             ) {
-                Text("تحقق ودخول", fontWeight = FontWeight.Bold)
+                Text(
+                    text = if (strings.language == AppLanguage.AR) "تحقق ودخول" else "Verify",
+                    fontWeight = FontWeight.Bold,
+                )
             }
         },
         dismissButton = {
@@ -579,7 +884,7 @@ fun ParentalGateDialog(
                     }
                 },
             ) {
-                Text("إلغاء", color = colors.textSecondary)
+                Text(strings.cancel, color = colors.textSecondary)
             }
         },
     )
@@ -592,6 +897,7 @@ fun DailyLimitReachedBanner(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
@@ -604,17 +910,25 @@ fun DailyLimitReachedBanner(
         ) {
             Icon(
                 imageVector = Icons.Rounded.Lock,
-                contentDescription = "انتهى الوقت",
+                contentDescription = null,
                 tint = colors.pink,
                 modifier = Modifier.size(32.dp),
             )
             Text(
-                text = "انتهى وقت المشاهدة اليومي (${toArabicDigits(limitMinutes.toString())} دقيقة)",
+                text = if (strings.language == AppLanguage.AR) {
+                    "انتهى وقت المشاهدة اليومي (${toArabicDigits(limitMinutes.toString())} دقيقة)"
+                } else {
+                    "Daily watch limit reached ($limitMinutes min)"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.textPrimary,
             )
             Text(
-                text = "يمكن للوالدين تمديد الوقت أو تصفير العداد من الإعدادات",
+                text = if (strings.language == AppLanguage.AR) {
+                    "يمكن للوالدين تمديد الوقت أو تصفير العداد"
+                } else {
+                    "Parents can extend watch time"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textSecondary,
             )
@@ -627,7 +941,55 @@ fun DailyLimitReachedBanner(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.testTag("unlock_daily_limit_btn"),
             ) {
-                Text("فتح قفل الوالدين", fontWeight = FontWeight.Bold)
+                Text(strings.unlockParental, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+fun BedtimeReachedBanner(
+    onUnlockBedtime: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        color = colors.purple.copy(alpha = 0.24f),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Bedtime,
+                contentDescription = null,
+                tint = colors.yellow,
+                modifier = Modifier.size(32.dp),
+            )
+            Text(
+                text = strings.bedtimeBannerTitle,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.yellow,
+            )
+            Text(
+                text = strings.bedtimeBannerSubtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textSecondary,
+            )
+            Button(
+                onClick = onUnlockBedtime,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.yellow,
+                    contentColor = NavyDeep,
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.testTag("unlock_bedtime_btn"),
+            ) {
+                Text(strings.unlockParental, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -642,6 +1004,7 @@ fun AddToPlaylistDialog(
     onCreateAndAdd: (String) -> Unit,
 ) {
     val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
     var newPlaylistName by remember { mutableStateOf("") }
 
     AlertDialog(
@@ -654,12 +1017,12 @@ fun AddToPlaylistDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "إضافة لقائمة تشغيل",
+                    text = strings.playlistsTab,
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.yellow,
                 )
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "إغلاق", tint = colors.textSecondary)
+                    Icon(Icons.Rounded.Close, contentDescription = strings.close, tint = colors.textSecondary)
                 }
             }
         },
@@ -691,7 +1054,11 @@ fun AddToPlaylistDialog(
                             ) {
                                 Text(pl.name, color = colors.textPrimary, fontWeight = FontWeight.Bold)
                                 Text(
-                                    text = if (alreadyAdded) "مضاف" else "${toArabicDigits(pl.songIds.size.toString())} أنشودة",
+                                    text = if (alreadyAdded) {
+                                        if (strings.language == AppLanguage.AR) "مضاف" else "Added"
+                                    } else {
+                                        formatLocalizedDigits(pl.songIds.size.toString(), strings.language)
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (alreadyAdded) colors.turquoise else colors.textSecondary,
                                 )
@@ -702,7 +1069,7 @@ fun AddToPlaylistDialog(
                 OutlinedTextField(
                     value = newPlaylistName,
                     onValueChange = { newPlaylistName = it },
-                    label = { Text("أو أنشئ قائمة جديدة") },
+                    label = { Text(strings.createPlaylist) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -719,12 +1086,12 @@ fun AddToPlaylistDialog(
                 enabled = newPlaylistName.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = colors.yellow, contentColor = NavyDeep),
             ) {
-                Text("إنشاء وإضافة", fontWeight = FontWeight.Bold)
+                Text(strings.save, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("إغلاق", color = colors.textSecondary)
+                Text(strings.close, color = colors.textSecondary)
             }
         },
     )

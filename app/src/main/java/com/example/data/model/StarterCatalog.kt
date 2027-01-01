@@ -1,6 +1,19 @@
 package com.example.data.model
 
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
 object StarterCatalog {
+    private fun daysAgoIso(days: Int): String {
+        val ms = System.currentTimeMillis() - days * 24L * 60L * 60L * 1000L
+        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        return sdf.format(Date(ms))
+    }
+
     val categories = listOf(
         Category(
             id = "cat-spacetoon",
@@ -41,6 +54,8 @@ object StarterCatalog {
             published = true,
             featured = true,
             sortOrder = 1,
+            createdAt = daysAgoIso(2),
+            playCount = 42,
             localDurationSeconds = 152,
         ),
         Song(
@@ -55,6 +70,8 @@ object StarterCatalog {
             published = true,
             featured = false,
             sortOrder = 2,
+            createdAt = daysAgoIso(4),
+            playCount = 31,
             localDurationSeconds = 135,
         ),
         Song(
@@ -69,6 +86,8 @@ object StarterCatalog {
             published = true,
             featured = false,
             sortOrder = 3,
+            createdAt = daysAgoIso(12),
+            playCount = 27,
             localDurationSeconds = 108,
         ),
         Song(
@@ -83,6 +102,8 @@ object StarterCatalog {
             published = false,
             featured = false,
             sortOrder = 4,
+            createdAt = daysAgoIso(15),
+            playCount = 0,
             localDurationSeconds = 140,
         ),
         Song(
@@ -97,6 +118,8 @@ object StarterCatalog {
             published = false,
             featured = false,
             sortOrder = 5,
+            createdAt = daysAgoIso(18),
+            playCount = 0,
             localDurationSeconds = 165,
         ),
         Song(
@@ -111,6 +134,8 @@ object StarterCatalog {
             published = true,
             featured = false,
             sortOrder = 6,
+            createdAt = daysAgoIso(1),
+            playCount = 19,
             localDurationSeconds = 178,
         ),
         Song(
@@ -125,6 +150,8 @@ object StarterCatalog {
             published = true,
             featured = false,
             sortOrder = 7,
+            createdAt = daysAgoIso(20),
+            playCount = 14,
             localDurationSeconds = 126,
         ),
         Song(
@@ -139,6 +166,8 @@ object StarterCatalog {
             published = true,
             featured = false,
             sortOrder = 8,
+            createdAt = daysAgoIso(3),
+            playCount = 24,
             localDurationSeconds = 148,
         ),
     )
