@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -35,6 +36,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -61,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.model.AppLanguage
+import com.example.data.model.BulkOperationState
 import com.example.data.model.Category
 import com.example.ui.AdminUiState
 import com.example.ui.theme.LocalAppColors
@@ -541,8 +544,116 @@ internal fun YouTubePlaylistImportDialog(
 }
 
 @Composable
+private fun BulkProgressBanner(
+    bulkOp: BulkOperationState,
+) {
+    if (!bulkOp.active && !bulkOp.finished) return
+    val colors = LocalAppColors.current
+    val strings = LocalAppStrings.current
+    val isAr = strings.language == AppLanguage.AR
+    val progress = if (bulkOp.totalItems > 0) {
+        (bulkOp.processedItems.toFloat() / bulkOp.totalItems.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.cardElevated,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("bulk_operation_progress_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (bulkOp.totalBatches > 0) {
+                Text(
+                    text = if (isAr) {
+                        val b = formatLocalizedDigits(bulkOp.currentBatch.toString(), strings.language)
+                        val tb = formatLocalizedDigits(bulkOp.totalBatches.toString(), strings.language)
+                        val p = formatLocalizedDigits(bulkOp.processedItems.toString(), strings.language)
+                        val t = formatLocalizedDigits(bulkOp.totalItems.toString(), strings.language)
+                        if (bulkOp.active) {
+                            "جاري التنفيذ — دفعة $b من $tb ($p / $t)"
+                        } else {
+                            "اكتمل التنفيذ ($p / $t)"
+                        }
+                    } else {
+                        if (bulkOp.active) {
+                            "Processing batch ${bulkOp.currentBatch}/${bulkOp.totalBatches} (${bulkOp.processedItems}/${bulkOp.totalItems})"
+                        } else {
+                            "Finished (${bulkOp.processedItems}/${bulkOp.totalItems})"
+                        }
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary,
+                )
+            }
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(4.dp)),
+                color = if (bulkOp.failedItems > 0) colors.pink else colors.turquoise,
+                trackColor = colors.cardBackground,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = if (isAr) {
+                        "ناجح: ${formatLocalizedDigits(bulkOp.succeededItems.toString(), strings.language)}"
+                    } else {
+                        "Succeeded: ${bulkOp.succeededItems}"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.turquoise,
+                    modifier = Modifier.testTag("bulk_op_succeeded_text"),
+                )
+                Text(
+                    text = if (isAr) {
+                        "فاشل: ${formatLocalizedDigits(bulkOp.failedItems.toString(), strings.language)}"
+                    } else {
+                        "Failed: ${bulkOp.failedItems}"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (bulkOp.failedItems > 0) colors.pink else colors.textSecondary,
+                    modifier = Modifier.testTag("bulk_op_failed_text"),
+                )
+            }
+            if (!bulkOp.errorMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.pink.copy(alpha = 0.14f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = bulkOp.errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.pink,
+                            modifier = Modifier
+                                .padding(10.dp)
+                                .testTag("bulk_op_error_text"),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun BulkPublishConfirmDialog(
     selectedCount: Int,
+    bulkOp: BulkOperationState,
     onDismiss: () -> Unit,
     onConfirm: (confirmedNoMusic: Boolean) -> Unit,
 ) {
@@ -552,7 +663,7 @@ internal fun BulkPublishConfirmDialog(
     var confirmedNoMusic by remember { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!bulkOp.active) onDismiss() },
         containerColor = colors.cardBackground,
         title = {
             Text(
@@ -570,9 +681,9 @@ internal fun BulkPublishConfirmDialog(
             ) {
                 Text(
                     text = if (isAr) {
-                        "سيتم نشر ${formatLocalizedDigits(selectedCount.toString(), strings.language)} نشيد للمستخدمين."
+                        "سيتم نشر ${formatLocalizedDigits(selectedCount.toString(), strings.language)} نشيد على دفعات من ٥٠ مع تحديث no_music=true و published=true."
                     } else {
-                        "This will publish $selectedCount selected nasheeds to users."
+                        "This will publish $selectedCount selected nasheeds in batches of 50."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textPrimary,
@@ -582,7 +693,7 @@ internal fun BulkPublishConfirmDialog(
                     color = colors.cardElevated,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { confirmedNoMusic = !confirmedNoMusic },
+                        .clickable(enabled = !bulkOp.active) { confirmedNoMusic = !confirmedNoMusic },
                 ) {
                     Row(
                         modifier = Modifier.padding(10.dp),
@@ -590,7 +701,8 @@ internal fun BulkPublishConfirmDialog(
                     ) {
                         Checkbox(
                             checked = confirmedNoMusic,
-                            onCheckedChange = { confirmedNoMusic = it },
+                            onCheckedChange = { if (!bulkOp.active) confirmedNoMusic = it },
+                            enabled = !bulkOp.active,
                             modifier = Modifier.testTag("bulk_publish_no_music_checkbox"),
                         )
                         Text(
@@ -605,23 +717,42 @@ internal fun BulkPublishConfirmDialog(
                         )
                     }
                 }
+                BulkProgressBanner(bulkOp = bulkOp)
             }
         },
         confirmButton = {
             Button(
                 onClick = { onConfirm(confirmedNoMusic) },
-                enabled = confirmedNoMusic,
+                enabled = confirmedNoMusic && !bulkOp.active,
                 colors = ButtonDefaults.buttonColors(containerColor = colors.turquoise, contentColor = NavyDeep),
                 modifier = Modifier.testTag("bulk_publish_confirm_btn"),
             ) {
-                Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                if (bulkOp.active) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = NavyDeep,
+                    )
+                } else {
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(if (isAr) "تأكيد ونشر" else "Confirm & Publish", fontWeight = FontWeight.Bold)
+                Text(
+                    if (isAr) {
+                        if (bulkOp.active) "جاري النشر..." else "تأكيد ونشر"
+                    } else {
+                        if (bulkOp.active) "Publishing..." else "Confirm & Publish"
+                    },
+                    fontWeight = FontWeight.Bold,
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(strings.cancel, color = colors.textSecondary)
+            TextButton(onClick = onDismiss, enabled = !bulkOp.active) {
+                Text(
+                    text = if (bulkOp.finished) (if (isAr) "إغلاق" else "Close") else strings.cancel,
+                    color = colors.textSecondary,
+                )
             }
         },
     )
@@ -631,6 +762,7 @@ internal fun BulkPublishConfirmDialog(
 internal fun BulkMoveCategoryDialog(
     selectedCount: Int,
     categories: List<Category>,
+    bulkOp: BulkOperationState,
     onDismiss: () -> Unit,
     onMove: (String?) -> Unit,
 ) {
@@ -640,7 +772,7 @@ internal fun BulkMoveCategoryDialog(
     var selectedCategoryId by remember { mutableStateOf(categories.firstOrNull()?.id) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!bulkOp.active) onDismiss() },
         containerColor = colors.cardBackground,
         title = {
             Text(
@@ -668,7 +800,7 @@ internal fun BulkMoveCategoryDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .clickable { selectedCategoryId = cat.id },
+                            .clickable(enabled = !bulkOp.active) { selectedCategoryId = cat.id },
                     ) {
                         Text(
                             text = cat.name,
@@ -678,20 +810,39 @@ internal fun BulkMoveCategoryDialog(
                         )
                     }
                 }
+                BulkProgressBanner(bulkOp = bulkOp)
             }
         },
         confirmButton = {
             Button(
                 onClick = { onMove(selectedCategoryId) },
-                enabled = selectedCategoryId != null,
+                enabled = selectedCategoryId != null && !bulkOp.active,
                 colors = ButtonDefaults.buttonColors(containerColor = colors.yellow, contentColor = NavyDeep),
             ) {
-                Text(if (isAr) "نقل الآن" else "Move", fontWeight = FontWeight.Bold)
+                if (bulkOp.active) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = NavyDeep,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text(
+                    if (isAr) {
+                        if (bulkOp.active) "جاري النقل..." else "نقل الآن"
+                    } else {
+                        if (bulkOp.active) "Moving..." else "Move"
+                    },
+                    fontWeight = FontWeight.Bold,
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(strings.cancel, color = colors.textSecondary)
+            TextButton(onClick = onDismiss, enabled = !bulkOp.active) {
+                Text(
+                    text = if (bulkOp.finished) (if (isAr) "إغلاق" else "Close") else strings.cancel,
+                    color = colors.textSecondary,
+                )
             }
         },
     )
@@ -701,6 +852,7 @@ internal fun BulkMoveCategoryDialog(
 internal fun BulkEditSongsDialog(
     selectedCount: Int,
     categories: List<Category>,
+    bulkOp: BulkOperationState,
     onDismiss: () -> Unit,
     onApply: (
         categoryId: String?,
@@ -721,7 +873,7 @@ internal fun BulkEditSongsDialog(
     var setDraftOnly by remember { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!bulkOp.active) onDismiss() },
         containerColor = colors.cardBackground,
         title = {
             Text(
@@ -820,8 +972,9 @@ internal fun BulkEditSongsDialog(
                         color = colors.textPrimary,
                         modifier = Modifier.weight(1f),
                     )
-                    Switch(checked = setDraftOnly, onCheckedChange = { setDraftOnly = it })
+                    Switch(checked = setDraftOnly, onCheckedChange = { setDraftOnly = it }, enabled = !bulkOp.active)
                 }
+                BulkProgressBanner(bulkOp = bulkOp)
             }
         },
         confirmButton = {
@@ -835,14 +988,33 @@ internal fun BulkEditSongsDialog(
                         setDraftOnly,
                     )
                 },
+                enabled = !bulkOp.active,
                 colors = ButtonDefaults.buttonColors(containerColor = colors.yellow, contentColor = NavyDeep),
             ) {
-                Text(if (isAr) "تطبيق التعديل" else "Apply Changes", fontWeight = FontWeight.Bold)
+                if (bulkOp.active) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = NavyDeep,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text(
+                    if (isAr) {
+                        if (bulkOp.active) "جاري التطبيق..." else "تطبيق التعديل"
+                    } else {
+                        if (bulkOp.active) "Applying..." else "Apply Changes"
+                    },
+                    fontWeight = FontWeight.Bold,
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(strings.cancel, color = colors.textSecondary)
+            TextButton(onClick = onDismiss, enabled = !bulkOp.active) {
+                Text(
+                    text = if (bulkOp.finished) (if (isAr) "إغلاق" else "Close") else strings.cancel,
+                    color = colors.textSecondary,
+                )
             }
         },
     )
@@ -851,6 +1023,7 @@ internal fun BulkEditSongsDialog(
 @Composable
 internal fun BulkDeleteConfirmDialog(
     selectedCount: Int,
+    bulkOp: BulkOperationState,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -859,7 +1032,7 @@ internal fun BulkDeleteConfirmDialog(
     val isAr = strings.language == AppLanguage.AR
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!bulkOp.active) onDismiss() },
         containerColor = colors.cardBackground,
         title = {
             Text(
@@ -869,27 +1042,54 @@ internal fun BulkDeleteConfirmDialog(
             )
         },
         text = {
-            Text(
-                text = if (isAr) {
-                    "هل أنت متأكد من حذف ${formatLocalizedDigits(selectedCount.toString(), strings.language)} نشيد نهائياً؟"
-                } else {
-                    "Delete $selectedCount selected nasheeds permanently?"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textPrimary,
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = if (isAr) {
+                        "هل أنت متأكد من حذف ${formatLocalizedDigits(selectedCount.toString(), strings.language)} نشيد نهائياً؟"
+                    } else {
+                        "Delete $selectedCount selected nasheeds permanently?"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textPrimary,
+                )
+                BulkProgressBanner(bulkOp = bulkOp)
+            }
         },
         confirmButton = {
             Button(
                 onClick = onConfirm,
+                enabled = !bulkOp.active,
                 colors = ButtonDefaults.buttonColors(containerColor = colors.pink, contentColor = Color.White),
             ) {
-                Text(if (isAr) "حذف نهائي" else "Delete", fontWeight = FontWeight.Bold)
+                if (bulkOp.active) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = Color.White,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text(
+                    if (isAr) {
+                        if (bulkOp.active) "جاري الحذف..." else "حذف نهائي"
+                    } else {
+                        if (bulkOp.active) "Deleting..." else "Delete"
+                    },
+                    fontWeight = FontWeight.Bold,
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(strings.cancel, color = colors.textSecondary)
+            TextButton(onClick = onDismiss, enabled = !bulkOp.active) {
+                Text(
+                    text = if (bulkOp.finished) (if (isAr) "إغلاق" else "Close") else strings.cancel,
+                    color = colors.textSecondary,
+                )
             }
         },
     )

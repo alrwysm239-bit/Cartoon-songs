@@ -687,6 +687,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 onBulkDeleteSongs = { ids, onDone ->
                                     viewModel.bulkDeleteSongsAdmin(ids, onDone)
                                 },
+                                onResetBulkOperation = { viewModel.resetBulkOperation() },
                                 onReorderSongs = { viewModel.reorderSongsAdmin(it) },
                                 getSavedGeminiApiKey = { viewModel.getSavedGeminiApiKey() },
                                 onSaveGeminiApiKey = { viewModel.saveGeminiApiKey(it) },

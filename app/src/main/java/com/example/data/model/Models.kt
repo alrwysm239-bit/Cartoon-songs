@@ -266,6 +266,26 @@ data class AdminSession(
     val accessToken: String,
     val userId: String,
     val email: String,
+    val refreshToken: String = "",
+    val expiresAtMillis: Long = 0L,
+) {
+    fun isExpiringSoon(
+        nowMillis: Long = System.currentTimeMillis(),
+        bufferMillis: Long = 60_000L,
+    ): Boolean = expiresAtMillis > 0L && nowMillis + bufferMillis >= expiresAtMillis
+}
+
+@Immutable
+data class BulkOperationState(
+    val active: Boolean = false,
+    val finished: Boolean = false,
+    val totalItems: Int = 0,
+    val processedItems: Int = 0,
+    val succeededItems: Int = 0,
+    val failedItems: Int = 0,
+    val currentBatch: Int = 0,
+    val totalBatches: Int = 0,
+    val errorMessage: String? = null,
 )
 
 @Immutable

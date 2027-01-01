@@ -46,17 +46,35 @@ class SupabaseRepository {
             .header("Accept", "application/json")
     }
 
+    class SupabaseHttpException(
+        val code: Int,
+        override val message: String,
+    ) : IllegalStateException(message)
+
     private fun parseSupabaseError(body: String, fallback: String): String {
+        val trimmed = body.trim()
+        if (trimmed.isBlank()) return fallback
         return runCatching {
-            val obj = JSONObject(body)
-            val msg = obj.optString("message").takeIf { it.isNotBlank() && it != "null" }
+            val obj = JSONObject(trimmed)
+            val msg = listOf(
+                obj.optString("message"),
+                obj.optString("error_description"),
+                obj.optString("msg"),
+                obj.optString("error"),
+            ).firstOrNull { it.isNotBlank() && it != "null" }
             val details = obj.optString("details").takeIf { it.isNotBlank() && it != "null" }
-            when {
-                msg != null && details != null && !details.contains("null") -> "$msg ($details)"
-                msg != null -> msg
-                else -> fallback
+            val hint = obj.optString("hint").takeIf { it.isNotBlank() && it != "null" }
+            val code = obj.optString("code").takeIf { it.isNotBlank() && it != "null" }
+            buildString {
+                if (code != null) append("[$code] ")
+                append(msg ?: fallback)
+                if (details != null) append(" — $details")
+                if (hint != null) append(" (تلميح: $hint)")
             }
-        }.getOrDefault(fallback)
+        }.getOrElse {
+            val plain = trimmed.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+            if (plain.isNotBlank()) "$fallback: ${plain.take(180)}" else fallback
+        }
     }
 
     suspend fun fetchCategories(bearerToken: String = anonKey): Result<List<Category>> = withContext(Dispatchers.IO) {
@@ -197,32 +215,45 @@ class SupabaseRepository {
                 .build()
 
             runCatching {
-                val (token, userId, userEmail) = client.newCall(authRequest).execute().use { response ->
+                val authSession = client.newCall(authRequest).execute().use { response ->
                     val body = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
-                        throw IllegalStateException("بيانات الدخول غير صحيحة أو الحساب غير مفعّل")
+                        throw SupabaseHttpException(
+                            response.code,
+                            parseSupabaseError(body, "بيانات الدخول غير صحيحة أو الحساب غير مفعّل (${response.code})"),
+                        )
                     }
                     val json = JSONObject(body)
                     val accessToken = json.getString("access_token")
+                    val refreshToken = json.optString("refresh_token", "")
+                    val expiresInSec = json.optLong("expires_in", 3600L).coerceAtLeast(60L)
+                    val expiresAt = json.optLong("expires_at", 0L).let { rawSec ->
+                        if (rawSec > 0L) rawSec * 1000L else System.currentTimeMillis() + expiresInSec * 1000L
+                    }
                     val userObj = json.getJSONObject("user")
-                    Triple(
-                        accessToken,
-                        userObj.getString("id"),
-                        userObj.optString("email", email.trim()),
+                    AdminSession(
+                        accessToken = accessToken,
+                        userId = userObj.getString("id"),
+                        email = userObj.optString("email", email.trim()),
+                        refreshToken = refreshToken,
+                        expiresAtMillis = expiresAt,
                     )
                 }
 
                 // Verify user exists in public.admins (enforced by RLS policy "own admin row")
                 val adminCheck = Request.Builder()
-                    .url("$baseUrl/rest/v1/admins?select=user_id&user_id=eq.$userId")
-                    .supabaseHeaders(token)
+                    .url("$baseUrl/rest/v1/admins?select=user_id&user_id=eq.${authSession.userId}")
+                    .supabaseHeaders(authSession.accessToken)
                     .get()
                     .build()
 
                 client.newCall(adminCheck).execute().use { response ->
                     val body = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
-                        throw IllegalStateException("فشل التحقق من صلاحية المشرف")
+                        throw SupabaseHttpException(
+                            response.code,
+                            parseSupabaseError(body, "فشل التحقق من صلاحية المشرف (${response.code})"),
+                        )
                     }
                     val arr = JSONArray(body)
                     if (arr.length() == 0) {
@@ -230,7 +261,56 @@ class SupabaseRepository {
                     }
                 }
 
-                AdminSession(accessToken = token, userId = userId, email = userEmail)
+                authSession
+            }
+        }
+
+    suspend fun refreshAdminSession(current: AdminSession): Result<AdminSession> =
+        withContext(Dispatchers.IO) {
+            if (!isConfigured) {
+                return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
+            }
+            if (current.refreshToken.isBlank()) {
+                return@withContext Result.failure(
+                    SupabaseHttpException(401, "انتهت جلسة الأدمن، يرجى تسجيل الدخول مرة أخرى"),
+                )
+            }
+            val payload = JSONObject()
+                .put("refresh_token", current.refreshToken)
+                .toString()
+
+            val request = Request.Builder()
+                .url("$baseUrl/auth/v1/token?grant_type=refresh_token")
+                .supabaseHeaders()
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+
+            runCatching {
+                client.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        throw SupabaseHttpException(
+                            response.code,
+                            parseSupabaseError(body, "انتهت جلسة الأدمن وتعذر تجديدها (${response.code})"),
+                        )
+                    }
+                    val json = JSONObject(body)
+                    val newAccessToken = json.getString("access_token")
+                    val newRefreshToken = json.optString("refresh_token", current.refreshToken)
+                        .ifBlank { current.refreshToken }
+                    val expiresInSec = json.optLong("expires_in", 3600L).coerceAtLeast(60L)
+                    val expiresAt = json.optLong("expires_at", 0L).let { rawSec ->
+                        if (rawSec > 0L) rawSec * 1000L else System.currentTimeMillis() + expiresInSec * 1000L
+                    }
+                    val userObj = json.optJSONObject("user")
+                    current.copy(
+                        accessToken = newAccessToken,
+                        refreshToken = newRefreshToken,
+                        expiresAtMillis = expiresAt,
+                        userId = userObj?.optString("id", current.userId)?.ifBlank { current.userId } ?: current.userId,
+                        email = userObj?.optString("email", current.email)?.ifBlank { current.email } ?: current.email,
+                    )
+                }
             }
         }
 
@@ -485,51 +565,115 @@ class SupabaseRepository {
             }
         }
 
-    suspend fun bulkUpdateSongsAdmin(
+    suspend fun bulkUpdateSongsBatchAdmin(
         accessToken: String,
         songIds: List<String>,
         fields: JSONObject,
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        if (songIds.isEmpty()) return@withContext Result.success(Unit)
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val cleanIds = songIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleanIds.isEmpty()) return@withContext Result.success(0)
         if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
-        val inList = songIds.joinToString(",") { it.trim() }
+        val inList = cleanIds.joinToString(",") { URLEncoder.encode(it, "UTF-8") }
         val request = Request.Builder()
-            .url("$baseUrl/rest/v1/songs?id=in.($inList)")
+            .url("$baseUrl/rest/v1/songs?id=in.($inList)&select=id")
             .supabaseHeaders(accessToken)
-            .header("Prefer", "return=minimal")
+            .header("Prefer", "return=representation")
             .patch(fields.toString().toRequestBody(jsonMediaType))
             .build()
         runCatching {
             client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IllegalStateException("تعذر تحديث الأناشيد المحددة (${response.code})")
+                    throw SupabaseHttpException(
+                        response.code,
+                        parseSupabaseError(body, "تعذر تحديث الأناشيد المحددة (${response.code})"),
+                    )
+                }
+                val updatedArr = runCatching { JSONArray(body) }.getOrNull()
+                if (updatedArr != null) updatedArr.length() else cleanIds.size
+            }
+        }
+    }
+
+    suspend fun bulkUpdateSongsAdmin(
+        accessToken: String,
+        songIds: List<String>,
+        fields: JSONObject,
+        batchSize: Int = BULK_BATCH_SIZE,
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val chunks = songIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().chunked(batchSize.coerceAtLeast(1))
+        if (chunks.isEmpty()) return@withContext Result.success(0)
+        var totalUpdated = 0
+        for (chunk in chunks) {
+            val res = bulkUpdateSongsBatchAdmin(accessToken, chunk, fields)
+            if (res.isFailure) return@withContext Result.failure(res.exceptionOrNull()!!)
+            totalUpdated += res.getOrDefault(0)
+        }
+        Result.success(totalUpdated)
+    }
+
+    suspend fun bulkDeleteSongsBatchAdmin(
+        accessToken: String,
+        songs: List<Song>,
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
+        val cleanSongs = songs.filter { it.id.isNotBlank() }.distinctBy { it.id }
+        if (cleanSongs.isEmpty()) return@withContext Result.success(emptyList())
+        if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
+        val inList = cleanSongs.joinToString(",") { URLEncoder.encode(it.id.trim(), "UTF-8") }
+        val request = Request.Builder()
+            .url("$baseUrl/rest/v1/songs?id=in.($inList)&select=id")
+            .supabaseHeaders(accessToken)
+            .header("Prefer", "return=representation")
+            .delete()
+            .build()
+        runCatching {
+            val deletedIds = client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw SupabaseHttpException(
+                        response.code,
+                        parseSupabaseError(body, "تعذر حذف الأناشيد المحددة (${response.code})"),
+                    )
+                }
+                val arr = runCatching { JSONArray(body) }.getOrNull()
+                if (arr != null) {
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val id = arr.optJSONObject(i)?.optString("id").orEmpty()
+                            if (id.isNotBlank()) add(id)
+                        }
+                    }
+                } else {
+                    cleanSongs.map { it.id }
                 }
             }
+            val deletedSet = deletedIds.toSet()
+            cleanSongs
+                .filter { it.id in deletedSet }
+                .mapNotNull { it.audioStoragePath?.takeIf(String::isNotBlank) }
+                .forEach { path -> deleteAudioFileAdmin(accessToken, path) }
+            deletedIds
         }
     }
 
     suspend fun bulkDeleteSongsAdmin(
         accessToken: String,
         songs: List<Song>,
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        if (songs.isEmpty()) return@withContext Result.success(Unit)
-        if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
-        val inList = songs.joinToString(",") { it.id.trim() }
-        val request = Request.Builder()
-            .url("$baseUrl/rest/v1/songs?id=in.($inList)")
-            .supabaseHeaders(accessToken)
-            .delete()
-            .build()
-        runCatching {
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("تعذر حذف الأناشيد المحددة (${response.code})")
-                }
-            }
-            songs.mapNotNull { it.audioStoragePath?.takeIf(String::isNotBlank) }.forEach { path ->
-                deleteAudioFileAdmin(accessToken, path)
-            }
+        batchSize: Int = BULK_BATCH_SIZE,
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val chunks = songs.filter { it.id.isNotBlank() }.distinctBy { it.id }.chunked(batchSize.coerceAtLeast(1))
+        if (chunks.isEmpty()) return@withContext Result.success(0)
+        var totalDeleted = 0
+        for (chunk in chunks) {
+            val res = bulkDeleteSongsBatchAdmin(accessToken, chunk)
+            if (res.isFailure) return@withContext Result.failure(res.exceptionOrNull()!!)
+            totalDeleted += res.getOrDefault(emptyList()).size
         }
+        Result.success(totalDeleted)
+    }
+
+    companion object {
+        const val BULK_BATCH_SIZE = 50
     }
 
     suspend fun updateSongsSortOrderAdmin(

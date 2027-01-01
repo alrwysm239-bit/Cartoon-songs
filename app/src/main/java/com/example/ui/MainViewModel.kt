@@ -24,6 +24,7 @@ import com.example.data.model.AppColorTheme
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppSettings
 import com.example.data.model.BulkMp3Item
+import com.example.data.model.BulkOperationState
 import com.example.data.model.Category
 import com.example.data.model.DailyWatchEntry
 import com.example.data.model.FontScaleLevel
@@ -144,6 +145,7 @@ data class AdminUiState(
     val bulkMp3FailedCount: Int = 0,
     val bulkMp3CurrentFile: String = "",
     val bulkMp3Error: String? = null,
+    val bulkOp: BulkOperationState = BulkOperationState(),
 )
 
 enum class UpdateDownloadStage {
@@ -1529,9 +1531,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun resetBulkOperation() {
+        _adminState.update { it.copy(bulkOp = BulkOperationState()) }
+    }
+
+    private suspend fun ensureValidAdminToken(forceRefresh: Boolean = false): Result<String> {
+        val currentSession = _adminState.value.session
+            ?: return Result.failure(IllegalStateException("انتهت جلسة الأدمن، يرجى تسجيل الدخول مرة أخرى"))
+        val shouldRefresh = forceRefresh || (currentSession.isExpiringSoon() && currentSession.refreshToken.isNotBlank())
+        if (!shouldRefresh) return Result.success(currentSession.accessToken)
+        val refreshed = supabaseRepo.refreshAdminSession(currentSession)
+        return if (refreshed.isSuccess) {
+            val next = refreshed.getOrThrow()
+            _adminState.update { it.copy(session = next) }
+            Result.success(next.accessToken)
+        } else {
+            val err = refreshed.exceptionOrNull()
+                ?: IllegalStateException("انتهت جلسة الأدمن وتعذر تجديدها")
+            if (forceRefresh || currentSession.isExpiringSoon(bufferMillis = 0L)) {
+                Result.failure(err)
+            } else {
+                Result.success(currentSession.accessToken)
+            }
+        }
+    }
+
+    private fun isAuthExpiredError(throwable: Throwable?): Boolean {
+        if (throwable is SupabaseRepository.SupabaseHttpException && throwable.code == 401) return true
+        val msg = throwable?.message?.lowercase().orEmpty()
+        return msg.contains("jwt expired") || msg.contains("invalid jwt") || msg.contains("pgrst301")
+    }
+
     fun refreshAdminDashboard() {
-        val session = _adminState.value.session ?: return
-        loadAdminDashboardData(session.accessToken)
+        viewModelScope.launch {
+            val tokenRes = ensureValidAdminToken()
+            val token = tokenRes.getOrElse { err ->
+                _adminState.update { it.copy(statusMessage = err.message) }
+                return@launch
+            }
+            refreshAdminDashboardNow(token)
+        }
     }
 
     fun clearAdminStatusMessage() {
@@ -1540,44 +1579,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadAdminDashboardData(accessToken: String) {
         viewModelScope.launch {
-            val songsRes = supabaseRepo.fetchAllSongsAdmin(accessToken)
-            val catsRes = supabaseRepo.fetchCategories(accessToken)
-            val reportsRes = supabaseRepo.fetchReportsAdmin(accessToken)
-            val suggestionsRes = supabaseRepo.fetchSuggestionsAdmin(accessToken)
-            val annsRes = supabaseRepo.fetchAnnouncementsAdmin(accessToken)
+            refreshAdminDashboardNow(accessToken)
+        }
+    }
 
-            val sortedFetchedCats = catsRes.getOrNull()
-                ?.sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
-            if (sortedFetchedCats != null) {
-                localRepo.saveCachedCategories(sortedFetchedCats)
-            } else if (catsRes.isFailure) {
-                _adminState.update {
-                    it.copy(
-                        statusMessage = catsRes.exceptionOrNull()?.message
-                            ?: "تعذر جلب الأقسام من Supabase",
-                    )
-                }
-            }
+    private suspend fun refreshAdminDashboardNow(accessToken: String) {
+        val songsRes = supabaseRepo.fetchAllSongsAdmin(accessToken)
+        val catsRes = supabaseRepo.fetchCategories(accessToken)
+        val reportsRes = supabaseRepo.fetchReportsAdmin(accessToken)
+        val suggestionsRes = supabaseRepo.fetchSuggestionsAdmin(accessToken)
+        val annsRes = supabaseRepo.fetchAnnouncementsAdmin(accessToken)
 
-            _catalogState.update { state ->
-                val allSongs = songsRes.getOrElse { state.allAdminSongs }
-                val cats = sortedFetchedCats
-                    ?: state.categories.sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
-                val anns = annsRes.getOrElse { state.announcements }
-                val reports = reportsRes.getOrElse { state.reports }.map { rep ->
-                    val matchedTitle = allSongs.firstOrNull { it.id == rep.songId }?.title ?: rep.songTitle
-                    rep.copy(songTitle = matchedTitle)
-                }
-                val suggestions = suggestionsRes.getOrElse { state.suggestions }
-                state.copy(
-                    categories = cats,
-                    allAdminSongs = allSongs,
-                    publishedSongs = allSongs.filter { it.published },
-                    reports = reports,
-                    suggestions = suggestions,
-                    announcements = anns,
+        val sortedFetchedCats = catsRes.getOrNull()
+            ?.sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
+        if (sortedFetchedCats != null) {
+            localRepo.saveCachedCategories(sortedFetchedCats)
+        } else if (catsRes.isFailure) {
+            _adminState.update {
+                it.copy(
+                    statusMessage = catsRes.exceptionOrNull()?.message
+                        ?: "تعذر جلب الأقسام من Supabase",
                 )
             }
+        }
+
+        _catalogState.update { state ->
+            val allSongs = songsRes.getOrElse { state.allAdminSongs }
+            val cats = sortedFetchedCats
+                ?: state.categories.sortedWith(compareBy<Category>({ it.sortOrder }, { it.name }))
+            val anns = annsRes.getOrElse { state.announcements }
+            val reports = reportsRes.getOrElse { state.reports }.map { rep ->
+                val matchedTitle = allSongs.firstOrNull { it.id == rep.songId }?.title ?: rep.songTitle
+                rep.copy(songTitle = matchedTitle)
+            }
+            val suggestions = suggestionsRes.getOrElse { state.suggestions }
+            state.copy(
+                categories = cats,
+                allAdminSongs = allSongs,
+                publishedSongs = allSongs.filter { it.published },
+                reports = reports,
+                suggestions = suggestions,
+                announcements = anns,
+            )
         }
     }
 
@@ -1946,6 +1989,151 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Bulk Admin Actions & Drag-and-Drop Reorder ---
 
+    private suspend fun runBulkUpdateInBatches(
+        songIds: Set<String>,
+        fields: JSONObject,
+        successVerb: String,
+        failureVerb: String,
+        onDone: () -> Unit,
+    ) {
+        val cleanIds = songIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleanIds.isEmpty()) return
+        if (_adminState.value.bulkOp.active) return
+
+        val chunks = cleanIds.chunked(SupabaseRepository.BULK_BATCH_SIZE)
+        _adminState.update {
+            it.copy(
+                isSaving = true,
+                statusMessage = null,
+                bulkOp = BulkOperationState(
+                    active = true,
+                    finished = false,
+                    totalItems = cleanIds.size,
+                    processedItems = 0,
+                    succeededItems = 0,
+                    failedItems = 0,
+                    currentBatch = 0,
+                    totalBatches = chunks.size,
+                    errorMessage = null,
+                ),
+            )
+        }
+
+        var succeeded = 0
+        var failed = 0
+        var processed = 0
+        var firstError: String? = null
+        var latestToken: String? = _adminState.value.session?.accessToken
+
+        for ((idx, chunk) in chunks.withIndex()) {
+            val batchNum = idx + 1
+            _adminState.update { state ->
+                state.copy(bulkOp = state.bulkOp.copy(currentBatch = batchNum))
+            }
+
+            val tokenRes = ensureValidAdminToken()
+            if (tokenRes.isFailure) {
+                val errMsg = tokenRes.exceptionOrNull()?.message
+                    ?: "انتهت جلسة الأدمن وتعذر تجديدها"
+                firstError = firstError ?: errMsg
+                val remaining = cleanIds.size - processed
+                failed += remaining
+                processed = cleanIds.size
+                _adminState.update { state ->
+                    state.copy(
+                        bulkOp = state.bulkOp.copy(
+                            processedItems = processed,
+                            succeededItems = succeeded,
+                            failedItems = failed,
+                            errorMessage = firstError,
+                        ),
+                    )
+                }
+                break
+            }
+
+            var activeToken = tokenRes.getOrThrow()
+            latestToken = activeToken
+            var res = supabaseRepo.bulkUpdateSongsBatchAdmin(activeToken, chunk, fields)
+
+            if (res.isFailure && isAuthExpiredError(res.exceptionOrNull())) {
+                val refreshedRes = ensureValidAdminToken(forceRefresh = true)
+                if (refreshedRes.isSuccess) {
+                    activeToken = refreshedRes.getOrThrow()
+                    latestToken = activeToken
+                    res = supabaseRepo.bulkUpdateSongsBatchAdmin(activeToken, chunk, fields)
+                } else {
+                    res = Result.failure(
+                        refreshedRes.exceptionOrNull()
+                            ?: IllegalStateException("انتهت جلسة الأدمن، يرجى تسجيل الدخول مجدداً"),
+                    )
+                }
+            }
+
+            processed += chunk.size
+            if (res.isSuccess) {
+                val affected = res.getOrDefault(0).coerceIn(0, chunk.size)
+                succeeded += affected
+                val missing = (chunk.size - affected).coerceAtLeast(0)
+                if (missing > 0) {
+                    failed += missing
+                    if (firstError == null) {
+                        firstError = "لم يحدّث Supabase سوى $affected من ${chunk.size} في الدفعة $batchNum (تحقق من صلاحية الأدمن أو سياسة RLS)"
+                    }
+                }
+            } else {
+                failed += chunk.size
+                val errMsg = res.exceptionOrNull()?.message ?: "$failureVerb (دفعة $batchNum)"
+                if (firstError == null) {
+                    firstError = "دفعة $batchNum/${chunks.size}: $errMsg"
+                }
+            }
+
+            _adminState.update { state ->
+                state.copy(
+                    bulkOp = state.bulkOp.copy(
+                        processedItems = processed,
+                        succeededItems = succeeded,
+                        failedItems = failed,
+                        errorMessage = firstError,
+                    ),
+                )
+            }
+        }
+
+        if (!latestToken.isNullOrBlank()) {
+            refreshAdminDashboardNow(latestToken)
+        }
+
+        val summary = if (failed > 0) {
+            "نجح $succeeded وفشل $failed من أصل ${cleanIds.size}" +
+                (firstError?.let { " — $it" } ?: "")
+        } else {
+            "$successVerb $succeeded نشيد بنجاح"
+        }
+
+        _adminState.update {
+            it.copy(
+                isSaving = false,
+                statusMessage = summary,
+                bulkOp = it.bulkOp.copy(
+                    active = false,
+                    finished = true,
+                    processedItems = processed,
+                    succeededItems = succeeded,
+                    failedItems = failed,
+                    errorMessage = firstError,
+                ),
+            )
+        }
+
+        if (failed == 0) {
+            showMessage(summary)
+            resetBulkOperation()
+            onDone()
+        }
+    }
+
     fun bulkPublishSongsAdmin(
         songIds: Set<String>,
         confirmedNoMusic: Boolean,
@@ -1953,35 +2141,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         if (!confirmedNoMusic) {
             _adminState.update {
-                it.copy(statusMessage = "يجب تأكيد أن جميع الأناشيد المحددة بدون موسيقى قبل النشر الجماعي")
+                it.copy(
+                    statusMessage = "يجب تأكيد أن جميع الأناشيد المحددة بدون موسيقى قبل النشر الجماعي",
+                    bulkOp = BulkOperationState(
+                        active = false,
+                        finished = true,
+                        totalItems = songIds.size,
+                        failedItems = songIds.size,
+                        errorMessage = "يجب تأكيد أن جميع الأناشيد المحددة بدون موسيقى قبل النشر الجماعي",
+                    ),
+                )
             }
             return
         }
         if (songIds.isEmpty()) return
         viewModelScope.launch {
-            val session = _adminState.value.session ?: return@launch
-            _adminState.update { it.copy(isSaving = true, statusMessage = null) }
             val fields = JSONObject()
                 .put("no_music", true)
                 .put("published", true)
-            val res = supabaseRepo.bulkUpdateSongsAdmin(session.accessToken, songIds.toList(), fields)
-            if (res.isSuccess) {
-                loadAdminDashboardData(session.accessToken)
-                _adminState.update {
-                    it.copy(
-                        isSaving = false,
-                        statusMessage = "تم نشر ${songIds.size} نشيد بعد تأكيد الخلو من الموسيقى",
-                    )
-                }
-                onDone()
-            } else {
-                _adminState.update {
-                    it.copy(
-                        isSaving = false,
-                        statusMessage = res.exceptionOrNull()?.message ?: "تعذر النشر الجماعي",
-                    )
-                }
-            }
+            runBulkUpdateInBatches(
+                songIds = songIds,
+                fields = fields,
+                successVerb = "تم نشر",
+                failureVerb = "تعذر النشر الجماعي",
+                onDone = onDone,
+            )
         }
     }
 
@@ -1992,30 +2176,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         if (songIds.isEmpty()) return
         viewModelScope.launch {
-            val session = _adminState.value.session ?: return@launch
-            _adminState.update { it.copy(isSaving = true, statusMessage = null) }
             val fields = JSONObject().put(
                 "category_id",
                 targetCategoryId?.takeIf { it.isNotBlank() } ?: JSONObject.NULL,
             )
-            val res = supabaseRepo.bulkUpdateSongsAdmin(session.accessToken, songIds.toList(), fields)
-            if (res.isSuccess) {
-                loadAdminDashboardData(session.accessToken)
-                _adminState.update {
-                    it.copy(
-                        isSaving = false,
-                        statusMessage = "تم نقل ${songIds.size} نشيد إلى القسم المحدد",
-                    )
-                }
-                onDone()
-            } else {
-                _adminState.update {
-                    it.copy(
-                        isSaving = false,
-                        statusMessage = res.exceptionOrNull()?.message ?: "تعذر النقل الجماعي",
-                    )
-                }
-            }
+            runBulkUpdateInBatches(
+                songIds = songIds,
+                fields = fields,
+                successVerb = "تم نقل",
+                failureVerb = "تعذر النقل الجماعي",
+                onDone = onDone,
+            )
         }
     }
 
@@ -2029,65 +2200,189 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onDone: () -> Unit,
     ) {
         if (songIds.isEmpty()) return
+        val fields = JSONObject()
+        if (!categoryId.isNullOrBlank()) fields.put("category_id", categoryId)
+        if (!keywords.isNullOrBlank()) fields.put("keywords", keywords.trim())
+        if (!sourcePermission.isNullOrBlank()) fields.put("source_permission", sourcePermission.trim())
+        if (setNoMusicTrue) fields.put("no_music", true)
+        if (setDraftOnly) fields.put("published", false)
+        if (fields.length() == 0) {
+            _adminState.update {
+                it.copy(
+                    statusMessage = "لم يتم تغيير أي حقل للتعديل الجماعي",
+                    bulkOp = BulkOperationState(
+                        active = false,
+                        finished = true,
+                        totalItems = songIds.size,
+                        errorMessage = "لم يتم تغيير أي حقل للتعديل الجماعي",
+                    ),
+                )
+            }
+            return
+        }
         viewModelScope.launch {
-            val session = _adminState.value.session ?: return@launch
-            val fields = JSONObject()
-            if (!categoryId.isNullOrBlank()) fields.put("category_id", categoryId)
-            if (!keywords.isNullOrBlank()) fields.put("keywords", keywords.trim())
-            if (!sourcePermission.isNullOrBlank()) fields.put("source_permission", sourcePermission.trim())
-            if (setNoMusicTrue) fields.put("no_music", true)
-            if (setDraftOnly) fields.put("published", false)
-            if (fields.length() == 0) {
-                _adminState.update { it.copy(statusMessage = "لم يتم تغيير أي حقل للتعديل الجماعي") }
-                return@launch
-            }
-            _adminState.update { it.copy(isSaving = true, statusMessage = null) }
-            val res = supabaseRepo.bulkUpdateSongsAdmin(session.accessToken, songIds.toList(), fields)
-            if (res.isSuccess) {
-                loadAdminDashboardData(session.accessToken)
-                _adminState.update {
-                    it.copy(
-                        isSaving = false,
-                        statusMessage = "تم تعديل ${songIds.size} نشيد جماعياً",
-                    )
-                }
-                onDone()
-            } else {
-                _adminState.update {
-                    it.copy(
-                        isSaving = false,
-                        statusMessage = res.exceptionOrNull()?.message ?: "تعذر التعديل الجماعي",
-                    )
-                }
-            }
+            runBulkUpdateInBatches(
+                songIds = songIds,
+                fields = fields,
+                successVerb = "تم تعديل",
+                failureVerb = "تعذر التعديل الجماعي",
+                onDone = onDone,
+            )
         }
     }
 
     fun bulkDeleteSongsAdmin(songIds: Set<String>, onDone: () -> Unit) {
         if (songIds.isEmpty()) return
         viewModelScope.launch {
-            val session = _adminState.value.session ?: return@launch
-            val targets = _catalogState.value.allAdminSongs.filter { it.id in songIds }
-            if (targets.isEmpty()) return@launch
-            _adminState.update { it.copy(isSaving = true, statusMessage = null) }
-            val res = supabaseRepo.bulkDeleteSongsAdmin(session.accessToken, targets)
-            if (res.isSuccess) {
-                targets.forEach { audioDownloadManager.deleteDownload(it.id) }
-                loadAdminDashboardData(session.accessToken)
+            if (_adminState.value.bulkOp.active) return@launch
+            val targets = _catalogState.value.allAdminSongs
+                .filter { it.id in songIds }
+                .distinctBy { it.id }
+            if (targets.isEmpty()) {
                 _adminState.update {
                     it.copy(
-                        isSaving = false,
-                        statusMessage = "تم حذف ${targets.size} نشيد",
+                        bulkOp = BulkOperationState(
+                            active = false,
+                            finished = true,
+                            errorMessage = "لم يتم العثور على الأناشيد المحددة في القائمة الحالية",
+                        ),
                     )
                 }
-                onDone()
+                return@launch
+            }
+
+            val chunks = targets.chunked(SupabaseRepository.BULK_BATCH_SIZE)
+            _adminState.update {
+                it.copy(
+                    isSaving = true,
+                    statusMessage = null,
+                    bulkOp = BulkOperationState(
+                        active = true,
+                        finished = false,
+                        totalItems = targets.size,
+                        processedItems = 0,
+                        succeededItems = 0,
+                        failedItems = 0,
+                        currentBatch = 0,
+                        totalBatches = chunks.size,
+                        errorMessage = null,
+                    ),
+                )
+            }
+
+            var succeeded = 0
+            var failed = 0
+            var processed = 0
+            var firstError: String? = null
+            var latestToken: String? = _adminState.value.session?.accessToken
+
+            for ((idx, chunk) in chunks.withIndex()) {
+                val batchNum = idx + 1
+                _adminState.update { state ->
+                    state.copy(bulkOp = state.bulkOp.copy(currentBatch = batchNum))
+                }
+
+                val tokenRes = ensureValidAdminToken()
+                if (tokenRes.isFailure) {
+                    val errMsg = tokenRes.exceptionOrNull()?.message
+                        ?: "انتهت جلسة الأدمن وتعذر تجديدها"
+                    firstError = firstError ?: errMsg
+                    failed += (targets.size - processed)
+                    processed = targets.size
+                    _adminState.update { state ->
+                        state.copy(
+                            bulkOp = state.bulkOp.copy(
+                                processedItems = processed,
+                                succeededItems = succeeded,
+                                failedItems = failed,
+                                errorMessage = firstError,
+                            ),
+                        )
+                    }
+                    break
+                }
+
+                var activeToken = tokenRes.getOrThrow()
+                latestToken = activeToken
+                var res = supabaseRepo.bulkDeleteSongsBatchAdmin(activeToken, chunk)
+
+                if (res.isFailure && isAuthExpiredError(res.exceptionOrNull())) {
+                    val refreshedRes = ensureValidAdminToken(forceRefresh = true)
+                    if (refreshedRes.isSuccess) {
+                        activeToken = refreshedRes.getOrThrow()
+                        latestToken = activeToken
+                        res = supabaseRepo.bulkDeleteSongsBatchAdmin(activeToken, chunk)
+                    } else {
+                        res = Result.failure(
+                            refreshedRes.exceptionOrNull()
+                                ?: IllegalStateException("انتهت جلسة الأدمن، يرجى تسجيل الدخول مجدداً"),
+                        )
+                    }
+                }
+
+                processed += chunk.size
+                if (res.isSuccess) {
+                    val deletedIds = res.getOrDefault(emptyList())
+                    deletedIds.forEach { audioDownloadManager.deleteDownload(it) }
+                    val deletedCount = deletedIds.size.coerceIn(0, chunk.size)
+                    succeeded += deletedCount
+                    val missing = (chunk.size - deletedCount).coerceAtLeast(0)
+                    if (missing > 0) {
+                        failed += missing
+                        if (firstError == null) {
+                            firstError = "لم يُحذف سوى $deletedCount من ${chunk.size} في الدفعة $batchNum (تحقق من صلاحية الأدمن أو RLS)"
+                        }
+                    }
+                } else {
+                    failed += chunk.size
+                    val errMsg = res.exceptionOrNull()?.message ?: "تعذر الحذف الجماعي (دفعة $batchNum)"
+                    if (firstError == null) {
+                        firstError = "دفعة $batchNum/${chunks.size}: $errMsg"
+                    }
+                }
+
+                _adminState.update { state ->
+                    state.copy(
+                        bulkOp = state.bulkOp.copy(
+                            processedItems = processed,
+                            succeededItems = succeeded,
+                            failedItems = failed,
+                            errorMessage = firstError,
+                        ),
+                    )
+                }
+            }
+
+            if (!latestToken.isNullOrBlank()) {
+                refreshAdminDashboardNow(latestToken)
+            }
+
+            val summary = if (failed > 0) {
+                "تم حذف $succeeded وفشل $failed من أصل ${targets.size}" +
+                    (firstError?.let { " — $it" } ?: "")
             } else {
-                _adminState.update {
-                    it.copy(
-                        isSaving = false,
-                        statusMessage = res.exceptionOrNull()?.message ?: "تعذر الحذف الجماعي",
-                    )
-                }
+                "تم حذف $succeeded نشيد بنجاح"
+            }
+
+            _adminState.update {
+                it.copy(
+                    isSaving = false,
+                    statusMessage = summary,
+                    bulkOp = it.bulkOp.copy(
+                        active = false,
+                        finished = true,
+                        processedItems = processed,
+                        succeededItems = succeeded,
+                        failedItems = failed,
+                        errorMessage = firstError,
+                    ),
+                )
+            }
+
+            if (failed == 0) {
+                showMessage(summary)
+                resetBulkOperation()
+                onDone()
             }
         }
     }

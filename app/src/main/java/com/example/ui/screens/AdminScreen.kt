@@ -175,6 +175,7 @@ fun AdminScreen(
     onClearStatusMessage: () -> Unit = {},
     onImportSoundCloudDrafts: (List<SoundCloudTrackPreview>, String?, () -> Unit) -> Unit = { _, _, _ -> },
     onUploadBulkMp3Files: (List<BulkMp3Item>, String?, String, Boolean, Boolean, () -> Unit) -> Unit = { _, _, _, _, _, _ -> },
+    onResetBulkOperation: () -> Unit = {},
 ) {
     val colors = LocalAppColors.current
     val strings = LocalAppStrings.current
@@ -1764,7 +1765,13 @@ fun AdminScreen(
     if (showBulkPublishDialog) {
         BulkPublishConfirmDialog(
             selectedCount = selectedSongIds.size,
-            onDismiss = { showBulkPublishDialog = false },
+            bulkOp = adminState.bulkOp,
+            onDismiss = {
+                if (!adminState.bulkOp.active) {
+                    showBulkPublishDialog = false
+                    onResetBulkOperation()
+                }
+            },
             onConfirm = { confirmedNoMusic ->
                 onBulkPublishSongs(selectedSongIds, confirmedNoMusic) {
                     showBulkPublishDialog = false
@@ -1812,7 +1819,13 @@ fun AdminScreen(
         BulkMoveCategoryDialog(
             selectedCount = selectedSongIds.size,
             categories = sortedCategories,
-            onDismiss = { showBulkMoveDialog = false },
+            bulkOp = adminState.bulkOp,
+            onDismiss = {
+                if (!adminState.bulkOp.active) {
+                    showBulkMoveDialog = false
+                    onResetBulkOperation()
+                }
+            },
             onMove = { targetCatId ->
                 onBulkMoveSongs(selectedSongIds, targetCatId) {
                     showBulkMoveDialog = false
@@ -1827,7 +1840,13 @@ fun AdminScreen(
         BulkEditSongsDialog(
             selectedCount = selectedSongIds.size,
             categories = sortedCategories,
-            onDismiss = { showBulkEditDialog = false },
+            bulkOp = adminState.bulkOp,
+            onDismiss = {
+                if (!adminState.bulkOp.active) {
+                    showBulkEditDialog = false
+                    onResetBulkOperation()
+                }
+            },
             onApply = { catId, kw, perm, setNoMusic, setDraft ->
                 onBulkEditSongs(selectedSongIds, catId, kw, perm, setNoMusic, setDraft) {
                     showBulkEditDialog = false
@@ -1841,7 +1860,13 @@ fun AdminScreen(
     if (showBulkDeleteDialog) {
         BulkDeleteConfirmDialog(
             selectedCount = selectedSongIds.size,
-            onDismiss = { showBulkDeleteDialog = false },
+            bulkOp = adminState.bulkOp,
+            onDismiss = {
+                if (!adminState.bulkOp.active) {
+                    showBulkDeleteDialog = false
+                    onResetBulkOperation()
+                }
+            },
             onConfirm = {
                 onBulkDeleteSongs(selectedSongIds) {
                     showBulkDeleteDialog = false
