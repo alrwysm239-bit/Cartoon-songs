@@ -86,4 +86,36 @@ object AudioMetadataHelper {
                 }
             }
         }
+
+    const val MAX_IMAGE_BYTES = 10L * 1024L * 1024L
+
+    suspend fun readImageFile(
+        context: Context,
+        uriString: String,
+    ): Result<Triple<String, ByteArray, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val uri = Uri.parse(uriString)
+            val cr = context.contentResolver
+            var displayName = "cover_${System.currentTimeMillis()}.jpg"
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                    }
+                }
+            }
+            val mimeType = cr.getType(uri)?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
+            val stream = cr.openInputStream(uri)
+                ?: throw IllegalStateException("تعذر فتح صورة الغلاف")
+            val bytes = stream.use { it.readBytes() }
+            if (bytes.isEmpty()) {
+                throw IllegalArgumentException("صورة الغلاف فارغة")
+            }
+            if (bytes.size.toLong() > MAX_IMAGE_BYTES) {
+                throw IllegalArgumentException("حجم صورة الغلاف يتجاوز 10 ميجابايت")
+            }
+            Triple(displayName, bytes, mimeType)
+        }
+    }
 }

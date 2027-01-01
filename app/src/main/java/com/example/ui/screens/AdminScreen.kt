@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Publish
@@ -176,6 +178,10 @@ fun AdminScreen(
     onImportSoundCloudDrafts: (List<SoundCloudTrackPreview>, String?, () -> Unit) -> Unit = { _, _, _ -> },
     onUploadBulkMp3Files: (List<BulkMp3Item>, String?, String, Boolean, Boolean, () -> Unit) -> Unit = { _, _, _, _, _, _ -> },
     onResetBulkOperation: () -> Unit = {},
+    onUploadCover: (String, ByteArray, String) -> Unit = { _, _, _ -> },
+    onExtractLyricsForBulkItem: suspend (BulkMp3Item) -> Result<String> = {
+        Result.failure(IllegalStateException("غير مهيأ"))
+    },
 ) {
     val colors = LocalAppColors.current
     val strings = LocalAppStrings.current
@@ -1657,6 +1663,7 @@ fun AdminScreen(
             adminState = adminState,
             onFetchYouTubeMeta = onFetchYouTubeMeta,
             onUploadAudio = onUploadAudio,
+            onUploadCover = onUploadCover,
             onShowMessage = onShowMessage,
             initialSavedGeminiApiKey = remember { getSavedGeminiApiKey() },
             onSaveGeminiApiKey = onSaveGeminiApiKey,
@@ -1806,6 +1813,7 @@ fun AdminScreen(
         BulkMp3UploadDialog(
             categories = sortedCategories,
             adminState = adminState,
+            onExtractLyricsForItem = onExtractLyricsForBulkItem,
             onUploadAll = { items, catId, perm, publishNow, confirmedNoMusic ->
                 onUploadBulkMp3Files(items, catId, perm, publishNow, confirmedNoMusic) {
                     showBulkMp3Dialog = false
@@ -2375,6 +2383,7 @@ private fun SongEditorDialog(
     adminState: AdminUiState,
     onFetchYouTubeMeta: (String) -> Unit,
     onUploadAudio: (String, ByteArray, String) -> Unit,
+    onUploadCover: (String, ByteArray, String) -> Unit,
     onShowMessage: (String) -> Unit,
     initialSavedGeminiApiKey: String,
     onSaveGeminiApiKey: (String) -> Unit,
@@ -2477,10 +2486,35 @@ private fun SongEditorDialog(
         }
     }
 
+    val coverPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val readRes = com.example.data.local.AudioMetadataHelper.readImageFile(
+                    context,
+                    uri.toString(),
+                )
+                readRes.onSuccess { (fileName, bytes, mimeType) ->
+                    localError = null
+                    onUploadCover(fileName, bytes, mimeType)
+                }.onFailure { err ->
+                    onShowMessage(err.message ?: "تعذر قراءة صورة الغلاف")
+                }
+            }
+        }
+    }
+
     LaunchedEffect(adminState.uploadedAudio) {
         val uploaded = adminState.uploadedAudio ?: return@LaunchedEffect
         audioUrl = uploaded.publicUrl
         audioStoragePath = uploaded.storagePath
+        localError = null
+    }
+
+    LaunchedEffect(adminState.uploadedCoverUrl) {
+        val uploadedCover = adminState.uploadedCoverUrl ?: return@LaunchedEffect
+        thumbnailUrl = uploadedCover
         localError = null
     }
 
@@ -2710,6 +2744,29 @@ private fun SongEditorDialog(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        OutlinedButton(
+                            onClick = {
+                                coverPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            },
+                            enabled = !adminState.isUploadingCover,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_pick_cover_btn"),
+                        ) {
+                            if (adminState.isUploadingCover) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("جاري رفع صورة الغلاف...")
+                            } else {
+                                Icon(Icons.Rounded.Image, contentDescription = null, tint = colors.turquoise)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("اختيار ورفع صورة الغلاف", color = colors.turquoise, fontWeight = FontWeight.Bold)
+                            }
+                        }
                         OutlinedTextField(
                             value = thumbnailUrl,
                             onValueChange = { thumbnailUrl = it },

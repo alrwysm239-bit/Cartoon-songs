@@ -37,6 +37,7 @@ import com.example.data.model.SongMediaType
 import com.example.data.model.SoundCloudTrackPreview
 import com.example.data.model.StarterCatalog
 import com.example.data.model.SuggestionItem
+import com.example.data.model.SyncedLyricsHelper
 import com.example.data.model.UserPlaylist
 import com.example.data.network.AppUpdateInfo
 import com.example.data.network.AppUpdater
@@ -122,10 +123,12 @@ data class AdminUiState(
     val isFetchingYouTubeMeta: Boolean = false,
     val isImportingBatch: Boolean = false,
     val isUploadingAudio: Boolean = false,
+    val isUploadingCover: Boolean = false,
     val authError: String? = null,
     val statusMessage: String? = null,
     val fetchedYouTubeMeta: YouTubeOEmbedInfo? = null,
     val uploadedAudio: SupabaseRepository.UploadedAudioResult? = null,
+    val uploadedCoverUrl: String? = null,
     val hasSavedYouTubeApiKey: Boolean = false,
     val isFetchingPlaylistPreview: Boolean = false,
     val playlistPreviewItems: List<PlaylistPreviewItem> = emptyList(),
@@ -1652,6 +1655,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 fetchedYouTubeMeta = null,
                 uploadedAudio = null,
+                uploadedCoverUrl = null,
                 extractedLyricsText = null,
                 lyricsExtractionError = null,
             )
@@ -1660,9 +1664,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun uploadAudioForAdmin(fileName: String, bytes: ByteArray, mimeType: String) {
         viewModelScope.launch {
-            val session = _adminState.value.session ?: return@launch
+            val token = ensureValidAdminToken().getOrElse { err ->
+                _adminState.update { it.copy(statusMessage = err.message ?: "انتهت جلسة الأدمن") }
+                return@launch
+            }
             _adminState.update { it.copy(isUploadingAudio = true, statusMessage = null) }
-            val res = supabaseRepo.uploadAudioFileAdmin(session.accessToken, fileName, bytes, mimeType)
+            val res = supabaseRepo.uploadAudioFileAdmin(token, fileName, bytes, mimeType)
             if (res.isSuccess) {
                 val uploaded = res.getOrThrow()
                 _adminState.update {
@@ -1681,6 +1688,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    fun uploadCoverImageForAdmin(fileName: String, bytes: ByteArray, mimeType: String) {
+        viewModelScope.launch {
+            val token = ensureValidAdminToken().getOrElse { err ->
+                _adminState.update { it.copy(statusMessage = err.message ?: "انتهت جلسة الأدمن") }
+                return@launch
+            }
+            _adminState.update { it.copy(isUploadingCover = true, statusMessage = null) }
+            val res = supabaseRepo.uploadCoverImageAdmin(token, fileName, bytes, mimeType)
+            if (res.isSuccess) {
+                val uploaded = res.getOrThrow()
+                _adminState.update {
+                    it.copy(
+                        isUploadingCover = false,
+                        uploadedCoverUrl = uploaded.publicUrl,
+                        statusMessage = "تم رفع صورة الغلاف بنجاح",
+                    )
+                }
+            } else {
+                _adminState.update {
+                    it.copy(
+                        isUploadingCover = false,
+                        statusMessage = res.exceptionOrNull()?.message ?: "تعذر رفع صورة الغلاف",
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun extractLyricsForBulkItem(item: BulkMp3Item): Result<String> {
+        val key = secureKeyStore.loadGeminiApiKey()
+        if (key.isBlank()) {
+            return Result.failure(
+                IllegalStateException("لا يوجد مفتاح Gemini محفوظ على جهازك — أضفه من محرر النشيد أولاً"),
+            )
+        }
+        val bytesRes = AudioMetadataHelper.readAudioBytes(getApplication(), item.uriString)
+        if (bytesRes.isFailure) {
+            return Result.failure(bytesRes.exceptionOrNull() ?: IllegalStateException("تعذر قراءة الملف الصوتي"))
+        }
+        val extracted = GeminiLyricsHelper.extractLyricsFromAudio(
+            apiKey = key,
+            audioBytes = bytesRes.getOrThrow(),
+            audioMimeType = item.mimeType,
+            audioUrl = null,
+        )
+        return extracted.map { it.rawLrcText }
     }
 
     fun importSoundCloudDrafts(
@@ -1789,8 +1844,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var successCount = 0
             var failCount = 0
             var lastErr: String? = null
+            var latestToken: String = session.accessToken
+            val uploadedCoversByUri = mutableMapOf<String, String>()
 
-            items.forEachIndexed { idx, item ->
+            items.forEachIndexed { _, item ->
+                val tokenRes = ensureValidAdminToken()
+                if (tokenRes.isFailure) {
+                    failCount++
+                    lastErr = tokenRes.exceptionOrNull()?.message ?: "انتهت جلسة الأدمن"
+                    return@forEachIndexed
+                }
+                latestToken = tokenRes.getOrThrow()
+
                 _adminState.update {
                     it.copy(
                         bulkMp3CurrentFile = item.title.ifBlank { item.originalFileName },
@@ -1805,7 +1870,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@forEachIndexed
                 }
                 val uploadRes = supabaseRepo.uploadAudioFileAdmin(
-                    accessToken = session.accessToken,
+                    accessToken = latestToken,
                     originalFileName = item.originalFileName,
                     bytes = bytesRes.getOrThrow(),
                     mimeType = item.mimeType,
@@ -1816,12 +1881,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@forEachIndexed
                 }
                 val uploaded = uploadRes.getOrThrow()
+
+                // Upload cover image if provided (cached per URI so shared covers upload once)
+                var coverPublicUrl: String? = null
+                val coverUri = item.coverUriString?.takeIf { it.isNotBlank() }
+                if (coverUri != null) {
+                    coverPublicUrl = uploadedCoversByUri[coverUri]
+                    if (coverPublicUrl == null) {
+                        val imgRes = AudioMetadataHelper.readImageFile(context, coverUri)
+                        if (imgRes.isSuccess) {
+                            val (imgName, imgBytes, imgMime) = imgRes.getOrThrow()
+                            val coverUpRes = supabaseRepo.uploadCoverImageAdmin(
+                                accessToken = latestToken,
+                                originalFileName = imgName,
+                                bytes = imgBytes,
+                                mimeType = imgMime,
+                            )
+                            if (coverUpRes.isSuccess) {
+                                coverPublicUrl = coverUpRes.getOrThrow().publicUrl
+                                uploadedCoversByUri[coverUri] = coverPublicUrl
+                            } else {
+                                lastErr = lastErr ?: coverUpRes.exceptionOrNull()?.message
+                            }
+                        } else {
+                            lastErr = lastErr ?: imgRes.exceptionOrNull()?.message
+                        }
+                    }
+                }
+
+                val cleanLyrics = item.lyrics.trim().takeIf { it.isNotBlank() }
+                val parsedLines = if (cleanLyrics != null) {
+                    SyncedLyricsHelper.parseFromText(cleanLyrics)
+                } else {
+                    emptyList()
+                }
+                val syncedJson = if (SyncedLyricsHelper.hasSyncedTimestamps(parsedLines)) {
+                    SyncedLyricsHelper.serializeToSyncedJson(parsedLines)
+                } else {
+                    null
+                }
+
                 val song = Song(
                     id = "",
                     categoryId = categoryId,
                     title = item.title.trim().ifBlank { item.originalFileName.substringBeforeLast('.') },
                     youtubeId = "",
-                    thumbnailUrl = null,
+                    thumbnailUrl = coverPublicUrl,
                     keywords = null,
                     sourcePermission = cleanPermission,
                     noMusic = confirmedNoMusic,
@@ -1833,8 +1938,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     source = "audio",
                     audioUrl = uploaded.publicUrl,
                     audioStoragePath = uploaded.storagePath,
+                    lyrics = cleanLyrics,
+                    syncedLyrics = syncedJson,
                 )
-                val saveRes = supabaseRepo.upsertSongAdmin(session.accessToken, song, isNew = true)
+                val saveRes = supabaseRepo.upsertSongAdmin(latestToken, song, isNew = true)
                 if (saveRes.isSuccess) {
                     successCount++
                 } else {
@@ -1855,13 +1962,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     bulkMp3CurrentFile = "",
                     bulkMp3Error = if (successCount == 0) (lastErr ?: "تعذر رفع الملفات الصوتية") else null,
                     statusMessage = if (failCount > 0) {
-                        "تم رفع $successCount من ${items.size} ملف (فشل $failCount)"
+                        "تم رفع $successCount من ${items.size} ملف (فشل $failCount)" +
+                            (lastErr?.let { err -> " — $err" } ?: "")
                     } else {
                         "تم رفع $successCount ملف صوتي بنجاح"
                     },
                 )
             }
-            loadAdminDashboardData(session.accessToken)
+            refreshAdminDashboardNow(latestToken)
             if (successCount > 0) {
                 showMessage("تم رفع $successCount ملف صوتي بنجاح")
                 if (failCount == 0) onDone()

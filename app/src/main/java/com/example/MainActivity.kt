@@ -647,6 +647,12 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 onUploadAudio = { name, bytes, mime ->
                                     viewModel.uploadAudioForAdmin(name, bytes, mime)
                                 },
+                                onUploadCover = { name, bytes, mime ->
+                                    viewModel.uploadCoverImageForAdmin(name, bytes, mime)
+                                },
+                                onExtractLyricsForBulkItem = { item ->
+                                    viewModel.extractLyricsForBulkItem(item)
+                                },
                                 onSaveSong = { song, isNew, onDone ->
                                     viewModel.saveSongAdmin(song, isNew, onDone)
                                 },

@@ -9,6 +9,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,8 +31,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -532,6 +535,9 @@ fun SoundCloudPlaylistImportDialog(
 fun BulkMp3UploadDialog(
     categories: List<Category>,
     adminState: AdminUiState,
+    onExtractLyricsForItem: suspend (BulkMp3Item) -> Result<String> = {
+        Result.failure(IllegalStateException("غير مهيأ"))
+    },
     onUploadAll: (
         items: List<BulkMp3Item>,
         categoryId: String?,
@@ -547,6 +553,10 @@ fun BulkMp3UploadDialog(
     val scope = rememberCoroutineScope()
 
     var selectedItems by remember { mutableStateOf<List<BulkMp3Item>>(emptyList()) }
+    var sharedCoverUri by remember { mutableStateOf<String?>(null) }
+    var activeCoverTargetId by remember { mutableStateOf<String?>(null) }
+    var extractingItemId by remember { mutableStateOf<String?>(null) }
+    var itemErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var isReadingMeta by remember { mutableStateOf(false) }
     var selectedCategoryId by remember(categories) { mutableStateOf(categories.firstOrNull()?.id) }
     var sourcePermission by remember { mutableStateOf("") }
@@ -562,7 +572,9 @@ fun BulkMp3UploadDialog(
             localError = null
             scope.launch {
                 val extracted = uris.map { uri ->
-                    AudioMetadataHelper.extractBulkItem(context, uri)
+                    AudioMetadataHelper.extractBulkItem(context, uri).copy(
+                        coverUriString = sharedCoverUri,
+                    )
                 }
                 val existingUris = selectedItems.map { it.uriString }.toSet()
                 selectedItems = selectedItems + extracted.filterNot { it.uriString in existingUris }
@@ -571,7 +583,25 @@ fun BulkMp3UploadDialog(
         }
     }
 
-    val isBusy = isReadingMeta || adminState.isUploadingBulkMp3
+    val coverPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            val uriStr = uri.toString()
+            val targetId = activeCoverTargetId
+            if (targetId == null) {
+                sharedCoverUri = uriStr
+                selectedItems = selectedItems.map { it.copy(coverUriString = uriStr) }
+            } else {
+                selectedItems = selectedItems.map {
+                    if (it.id == targetId) it.copy(coverUriString = uriStr) else it
+                }
+            }
+        }
+        activeCoverTargetId = null
+    }
+
+    val isBusy = isReadingMeta || adminState.isUploadingBulkMp3 || extractingItemId != null
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
@@ -630,6 +660,58 @@ fun BulkMp3UploadDialog(
                             color = colors.purple,
                             fontWeight = FontWeight.Bold,
                         )
+                    }
+                }
+
+                // Optional shared cover art picker (zero-permission Photo Picker)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            activeCoverTargetId = null
+                            coverPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("bulk_mp3_shared_cover_btn"),
+                    ) {
+                        Icon(Icons.Rounded.Image, contentDescription = null, tint = colors.turquoise)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (sharedCoverUri == null) "غلاف مشترك (اختياري)" else "تغيير الغلاف المشترك",
+                            color = colors.turquoise,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    if (sharedCoverUri != null) {
+                        AsyncImage(
+                            model = sharedCoverUri,
+                            contentDescription = "الغلاف المشترك",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(10.dp)),
+                        )
+                        IconButton(
+                            onClick = {
+                                val old = sharedCoverUri
+                                sharedCoverUri = null
+                                selectedItems = selectedItems.map {
+                                    if (it.coverUriString == old) it.copy(coverUriString = null) else it
+                                }
+                            },
+                            enabled = !isBusy,
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "إزالة الغلاف", tint = colors.pink)
+                        }
                     }
                 }
 
@@ -767,6 +849,114 @@ fun BulkMp3UploadDialog(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.textSecondary,
                                     )
+                                    // Per-item cover thumbnail + picker
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        if (!item.coverUriString.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = item.coverUriString,
+                                                contentDescription = "غلاف ${item.title}",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .clip(RoundedCornerShape(8.dp)),
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                activeCoverTargetId = item.id
+                                                coverPicker.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                                )
+                                            },
+                                            enabled = !isBusy,
+                                            modifier = Modifier.heightIn(min = 48.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Image,
+                                                contentDescription = null,
+                                                tint = colors.turquoise,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = if (item.coverUriString.isNullOrBlank()) "صورة غلاف" else "تغيير الغلاف",
+                                                color = colors.turquoise,
+                                            )
+                                        }
+                                        if (adminState.hasSavedGeminiApiKey) {
+                                            val isExtractingThis = extractingItemId == item.id
+                                            TextButton(
+                                                onClick = {
+                                                    extractingItemId = item.id
+                                                    itemErrors = itemErrors - item.id
+                                                    scope.launch {
+                                                        val res = onExtractLyricsForItem(item)
+                                                        if (res.isSuccess) {
+                                                            val extractedText = res.getOrThrow()
+                                                            selectedItems = selectedItems.map {
+                                                                if (it.id == item.id) it.copy(lyrics = extractedText) else it
+                                                            }
+                                                        } else {
+                                                            itemErrors = itemErrors + (
+                                                                item.id to (res.exceptionOrNull()?.message ?: "تعذر استخراج الكلمات")
+                                                            )
+                                                        }
+                                                        extractingItemId = null
+                                                    }
+                                                },
+                                                enabled = !isBusy,
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("bulk_mp3_extract_lyrics_${item.id}"),
+                                            ) {
+                                                if (isExtractingThis) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(14.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = colors.purple,
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.AutoAwesome,
+                                                        contentDescription = null,
+                                                        tint = colors.purple,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    text = if (isExtractingThis) "جاري الاستخراج..." else "استخراج الكلمات",
+                                                    color = colors.purple,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        value = item.lyrics,
+                                        onValueChange = { updatedLyrics ->
+                                            selectedItems = selectedItems.map {
+                                                if (it.id == item.id) it.copy(lyrics = updatedLyrics) else it
+                                            }
+                                        },
+                                        label = { Text("كلمات النشيد (اختياري — يدعم توقيت [mm:ss])") },
+                                        minLines = 2,
+                                        maxLines = 5,
+                                        enabled = !isBusy,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    val perItemErr = itemErrors[item.id]
+                                    if (!perItemErr.isNullOrBlank()) {
+                                        Text(
+                                            text = perItemErr,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.pink,
+                                        )
+                                    }
                                 }
                             }
                         }

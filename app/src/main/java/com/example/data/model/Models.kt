@@ -63,6 +63,8 @@ data class BulkMp3Item(
     val mimeType: String,
     val sizeBytes: Long = 0L,
     val durationSeconds: Int = 135,
+    val coverUriString: String? = null,
+    val lyrics: String = "",
 )
 
 enum class AppColorTheme(

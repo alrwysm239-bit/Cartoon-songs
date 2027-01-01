@@ -515,8 +515,55 @@ class SupabaseRepository {
 
         runCatching {
             client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IllegalStateException("فشل رفع الملف الصوتي (${response.code}) — تأكد من تنفيذ migration_v3.sql")
+                    throw SupabaseHttpException(
+                        response.code,
+                        parseSupabaseError(body, "فشل رفع الملف الصوتي (${response.code}) — تأكد من تنفيذ SQL التحديث"),
+                    )
+                }
+                val publicUrl = "$baseUrl/storage/v1/object/public/nasheed-audio/$storagePath"
+                UploadedAudioResult(storagePath = storagePath, publicUrl = publicUrl)
+            }
+        }
+    }
+
+    suspend fun uploadCoverImageAdmin(
+        accessToken: String,
+        originalFileName: String,
+        bytes: ByteArray,
+        mimeType: String,
+    ): Result<UploadedAudioResult> = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
+        if (bytes.isEmpty()) return@withContext Result.failure(IllegalArgumentException("صورة الغلاف فارغة"))
+        val ext = when {
+            mimeType.contains("png", ignoreCase = true) -> "png"
+            mimeType.contains("webp", ignoreCase = true) -> "webp"
+            else -> originalFileName.substringAfterLast('.', "jpg")
+                .lowercase()
+                .replace(Regex("[^a-z0-9]"), "")
+                .ifBlank { "jpg" }
+        }
+        val storagePath = "covers/${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.$ext"
+        val encodedPath = storagePath.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8") }
+        val safeMime = mimeType.ifBlank { "image/jpeg" }.toMediaType()
+
+        val request = Request.Builder()
+            .url("$baseUrl/storage/v1/object/nasheed-audio/$encodedPath")
+            .header("apikey", anonKey)
+            .header("Authorization", "Bearer $accessToken")
+            .header("x-upsert", "true")
+            .post(bytes.toRequestBody(safeMime))
+            .build()
+
+        runCatching {
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    throw SupabaseHttpException(
+                        response.code,
+                        parseSupabaseError(body, "فشل رفع صورة الغلاف (${response.code}) — نفّذ migration_v5.sql لدعم الصور"),
+                    )
                 }
                 val publicUrl = "$baseUrl/storage/v1/object/public/nasheed-audio/$storagePath"
                 UploadedAudioResult(storagePath = storagePath, publicUrl = publicUrl)

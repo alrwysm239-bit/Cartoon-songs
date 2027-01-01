@@ -25,8 +25,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -153,6 +155,14 @@ fun HomeScreen(
 
     val newestSongs = remember(visibleSongs) {
         visibleSongs.sortedByDescending { parseIsoTimestampMillis(it.createdAt) ?: 0L }.take(5)
+    }
+
+    val audioWithLyricsSongs = remember(visibleSongs) {
+        visibleSongs
+            .filter { it.isAudioFile }
+            .sortedByDescending {
+                !it.lyrics.isNullOrBlank() || !it.syncedLyrics.isNullOrBlank()
+            }
     }
 
     val browseSortedSongs = remember(visibleSongs, homeSortOption, playCounts) {
@@ -695,6 +705,143 @@ fun HomeScreen(
                                 text = strings.suggestNasheedSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // قسم: أناشيد صوتية مع الكلمات (تعمل بالخلفية وعند قفل الشاشة عبر Media3)
+            item {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = colors.purple.copy(alpha = 0.16f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_audio_lyrics_section_header"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.purple),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MenuBook,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = if (strings.language == AppLanguage.AR) {
+                                    "أناشيد صوتية مع الكلمات"
+                                } else {
+                                    "Audio Nasheeds with Lyrics"
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary,
+                            )
+                            Text(
+                                text = if (strings.language == AppLanguage.AR) {
+                                    "تعمل بالخلفية وعند قفل الشاشة مع كلمات كبيرة متزامنة"
+                                } else {
+                                    "Background & lock-screen playback with large synced lyrics"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.turquoise,
+                            )
+                        }
+                        if (audioWithLyricsSongs.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = colors.purple,
+                            ) {
+                                Text(
+                                    text = formatLocalizedDigits(audioWithLyricsSongs.size.toString(), strings.language),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (audioWithLyricsSongs.isNotEmpty()) {
+                itemsIndexed(
+                    audioWithLyricsSongs,
+                    key = { _, item -> "audio_lyrics_${item.id}" },
+                ) { index, song ->
+                    SongListCard(
+                        song = song,
+                        badgeColor = if (index % 2 == 0) colors.purple else colors.turquoise,
+                        categoryName = buildString {
+                            val hasLyrics = !song.lyrics.isNullOrBlank() || !song.syncedLyrics.isNullOrBlank()
+                            if (hasLyrics) {
+                                append(if (strings.language == AppLanguage.AR) "مع كلمات" else "Lyrics")
+                            }
+                            val catName = categoryById[song.categoryId]?.name
+                            if (!catName.isNullOrBlank()) {
+                                if (isNotEmpty()) append(" • ")
+                                append(catName)
+                            }
+                        }.ifBlank { null },
+                        isFavorite = song.id in favoriteIds,
+                        isInListenLater = song.id in listenLaterIds,
+                        savedPositionSeconds = playbackPositions[song.id] ?: 0f,
+                        isDownloaded = song.id in downloadedAudioIds,
+                        downloadProgress = audioDownloadProgress[song.id],
+                        onPlay = { onPlaySong(song, audioWithLyricsSongs) },
+                        onToggleFavorite = { onToggleFavorite(song.id) },
+                        onToggleListenLater = { onToggleListenLater(song.id) },
+                        onAddToPlaylist = { playlistTargetSong = song },
+                        onToggleDownload = { onToggleDownloadAudio(song) },
+                    )
+                }
+            } else {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = colors.cardBackground,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = colors.purple,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Text(
+                                text = if (strings.language == AppLanguage.AR) {
+                                    "لا توجد أناشيد صوتية منشورة بعد — يمكنك رفع ملف MP3 أو عدة ملفات مع الغلاف والكلمات من لوحة التحكم."
+                                } else {
+                                    "No published audio nasheeds yet. Upload MP3 files with cover art and lyrics from the Admin panel."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
