@@ -9,6 +9,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import com.example.data.network.GeminiLyricsHelper
 
 /**
  * Encrypts and stores the admin's personal YouTube Data API v3 key locally on device
@@ -103,6 +104,24 @@ class SecureKeyStore(context: Context) {
             .apply()
     }
 
+    fun saveGeminiModelId(rawModelId: String): String {
+        val normalized = GeminiLyricsHelper.normalizeModelId(rawModelId)
+        prefs.edit()
+            .putString(KEY_GEMINI_MODEL_ID, normalized)
+            .apply()
+        return normalized
+    }
+
+    fun loadGeminiModelId(): String {
+        val saved = prefs.getString(KEY_GEMINI_MODEL_ID, null)
+        return GeminiLyricsHelper.normalizeModelId(saved)
+    }
+
+    fun resetGeminiModelId(): String {
+        prefs.edit().remove(KEY_GEMINI_MODEL_ID).apply()
+        return GeminiLyricsHelper.DEFAULT_MODEL_ID
+    }
+
     private fun getOrCreateSecretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
@@ -134,5 +153,6 @@ class SecureKeyStore(context: Context) {
         const val KEY_YT_DATA = "yt_api_key_data"
         const val KEY_GEMINI_IV = "gemini_api_key_iv"
         const val KEY_GEMINI_DATA = "gemini_api_key_data"
+        const val KEY_GEMINI_MODEL_ID = "gemini_lyrics_model_id"
     }
 }

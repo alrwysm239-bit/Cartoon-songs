@@ -535,6 +535,7 @@ fun SoundCloudPlaylistImportDialog(
 fun BulkMp3UploadDialog(
     categories: List<Category>,
     adminState: AdminUiState,
+    onSaveGeminiModelId: (String) -> Unit = {},
     onGenerateCoverForItem: suspend (String) -> Result<String> = {
         Result.failure(IllegalStateException("غير مهيأ"))
     },
@@ -564,6 +565,7 @@ fun BulkMp3UploadDialog(
     var isReadingMeta by remember { mutableStateOf(false) }
     var selectedCategoryId by remember(categories) { mutableStateOf(categories.firstOrNull()?.id) }
     var sourcePermission by remember { mutableStateOf("") }
+    var geminiModelInput by remember(adminState.geminiModelId) { mutableStateOf(adminState.geminiModelId) }
     var publishNow by remember { mutableStateOf(false) }
     var confirmedNoMusic by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
@@ -763,6 +765,33 @@ fun BulkMp3UploadDialog(
                         .fillMaxWidth()
                         .testTag("bulk_mp3_permission_input"),
                 )
+
+                if (adminState.hasSavedGeminiApiKey) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = geminiModelInput,
+                            onValueChange = { geminiModelInput = it },
+                            label = { Text("موديل Gemini لكتابة الكلمات") },
+                            placeholder = { Text(com.example.data.network.GeminiLyricsHelper.DEFAULT_MODEL_ID) },
+                            singleLine = true,
+                            enabled = !isBusy,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("bulk_mp3_gemini_model_input"),
+                        )
+                        OutlinedButton(
+                            onClick = { onSaveGeminiModelId(geminiModelInput) },
+                            enabled = !isBusy && geminiModelInput.isNotBlank(),
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("حفظ")
+                        }
+                    }
+                }
 
                 // Optional direct publish check (strictly requires no-music confirmation)
                 Row(

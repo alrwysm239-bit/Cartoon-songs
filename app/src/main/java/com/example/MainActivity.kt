@@ -724,8 +724,11 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 getSavedGeminiApiKey = { viewModel.getSavedGeminiApiKey() },
                                 onSaveGeminiApiKey = { viewModel.saveGeminiApiKey(it) },
                                 onClearGeminiApiKey = { viewModel.clearGeminiApiKey() },
-                                onExtractLyricsWithGemini = { key, bytes, mime, url ->
-                                    viewModel.extractLyricsWithGemini(key, bytes, mime, url)
+                                getSavedGeminiModelId = { viewModel.getSavedGeminiModelId() },
+                                onSaveGeminiModelId = { viewModel.saveGeminiModelId(it) },
+                                onResetGeminiModelId = { viewModel.resetGeminiModelId() },
+                                onExtractLyricsWithGemini = { key, bytes, mime, url, modelId ->
+                                    viewModel.extractLyricsWithGemini(key, bytes, mime, url, modelId)
                                 },
                                 onClearExtractedLyrics = { viewModel.clearExtractedLyricsState() },
                                 onRefreshAdmin = { viewModel.refreshAdminDashboard() },

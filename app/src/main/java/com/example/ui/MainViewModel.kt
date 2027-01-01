@@ -139,6 +139,7 @@ data class AdminUiState(
     val playlistDuplicateCount: Int = 0,
     val playlistPagesFetched: Int = 0,
     val hasSavedGeminiApiKey: Boolean = false,
+    val geminiModelId: String = GeminiLyricsHelper.DEFAULT_MODEL_ID,
     val isExtractingLyrics: Boolean = false,
     val lyricsExtractionError: String? = null,
     val extractedLyricsText: String? = null,
@@ -192,6 +193,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         AdminUiState(
             hasSavedYouTubeApiKey = secureKeyStore.hasYouTubeApiKey(),
             hasSavedGeminiApiKey = secureKeyStore.hasGeminiApiKey(),
+            geminiModelId = secureKeyStore.loadGeminiModelId(),
         ),
     )
     val adminState: StateFlow<AdminUiState> = _adminState.asStateFlow()
@@ -1363,6 +1365,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             AdminUiState(
                 hasSavedYouTubeApiKey = secureKeyStore.hasYouTubeApiKey(),
                 hasSavedGeminiApiKey = secureKeyStore.hasGeminiApiKey(),
+                geminiModelId = secureKeyStore.loadGeminiModelId(),
             )
         }
     }
@@ -1427,6 +1430,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun getSavedGeminiModelId(): String = secureKeyStore.loadGeminiModelId()
+
+    fun saveGeminiModelId(rawModelId: String) {
+        val saved = secureKeyStore.saveGeminiModelId(rawModelId)
+        _adminState.update {
+            it.copy(
+                geminiModelId = saved,
+                lyricsExtractionError = null,
+                statusMessage = "تم حفظ اسم موديل Gemini: $saved",
+            )
+        }
+    }
+
+    fun resetGeminiModelId() {
+        val def = secureKeyStore.resetGeminiModelId()
+        _adminState.update {
+            it.copy(
+                geminiModelId = def,
+                lyricsExtractionError = null,
+                statusMessage = "تمت استعادة الموديل الافتراضي: $def",
+            )
+        }
+    }
+
     fun clearExtractedLyricsState() {
         _adminState.update {
             it.copy(
@@ -1442,6 +1469,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         audioBytes: ByteArray?,
         audioMimeType: String?,
         audioUrl: String?,
+        modelIdInput: String = secureKeyStore.loadGeminiModelId(),
     ) {
         viewModelScope.launch {
             val keyToUse = apiKeyInput.trim().ifBlank { secureKeyStore.loadGeminiApiKey() }
@@ -1456,9 +1484,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (apiKeyInput.isNotBlank()) {
                 secureKeyStore.saveGeminiApiKey(keyToUse)
             }
+            val modelToUse = secureKeyStore.saveGeminiModelId(modelIdInput)
             _adminState.update {
                 it.copy(
                     hasSavedGeminiApiKey = secureKeyStore.hasGeminiApiKey(),
+                    geminiModelId = modelToUse,
                     isExtractingLyrics = true,
                     lyricsExtractionError = null,
                 )
@@ -1468,6 +1498,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 audioBytes = audioBytes,
                 audioMimeType = audioMimeType,
                 audioUrl = audioUrl,
+                modelId = modelToUse,
             )
             if (result.isSuccess) {
                 val extracted = result.getOrThrow()
@@ -1477,7 +1508,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         lyricsExtractionError = null,
                         extractedLyricsText = extracted.rawLrcText,
                         extractedLyricsNonce = it.extractedLyricsNonce + 1L,
-                        statusMessage = "تم استخراج ${extracted.lines.size} سطر بالكلمات والتوقيت — راجعها قبل النشر",
+                        statusMessage = "تم استخراج ${extracted.lines.size} سطر بالكلمات والتوقيت (${extracted.modelUsed}) — راجعها قبل النشر",
                     )
                 }
             } else {
@@ -1871,6 +1902,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             audioBytes = bytesRes.getOrThrow(),
             audioMimeType = item.mimeType,
             audioUrl = null,
+            modelId = secureKeyStore.loadGeminiModelId(),
         )
         return extracted.map { it.rawLrcText }
     }

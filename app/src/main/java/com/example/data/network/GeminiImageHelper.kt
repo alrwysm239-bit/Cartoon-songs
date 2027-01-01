@@ -40,8 +40,9 @@ data class GeneratedCoverResult(
  */
 object GeminiImageHelper {
     private val MODEL_CANDIDATES = listOf(
+        "gemini-3.1-flash-lite-image",
+        "gemini-3.1-flash-image",
         "gemini-2.5-flash-image",
-        "gemini-2.0-flash-exp-image-generation",
     )
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -121,10 +122,15 @@ object GeminiImageHelper {
             ),
         ).put(
             "generationConfig",
-            JSONObject().put(
-                "responseModalities",
-                JSONArray().put("IMAGE").put("TEXT"),
-            ),
+            JSONObject()
+                .put(
+                    "responseModalities",
+                    JSONArray().put("IMAGE").put("TEXT"),
+                )
+                .put(
+                    "imageConfig",
+                    JSONObject().put("aspectRatio", "1:1"),
+                ),
         )
 
         val request = Request.Builder()

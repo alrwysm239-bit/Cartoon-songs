@@ -171,7 +171,10 @@ fun AdminScreen(
     getSavedGeminiApiKey: () -> String = { "" },
     onSaveGeminiApiKey: (String) -> Unit = {},
     onClearGeminiApiKey: () -> Unit = {},
-    onExtractLyricsWithGemini: (String, ByteArray?, String?, String?) -> Unit = { _, _, _, _ -> },
+    getSavedGeminiModelId: () -> String = { com.example.data.network.GeminiLyricsHelper.DEFAULT_MODEL_ID },
+    onSaveGeminiModelId: (String) -> Unit = {},
+    onResetGeminiModelId: () -> Unit = {},
+    onExtractLyricsWithGemini: (String, ByteArray?, String?, String?, String) -> Unit = { _, _, _, _, _ -> },
     onClearExtractedLyrics: () -> Unit = {},
     onRefreshAdmin: () -> Unit = {},
     onMoveCategory: (String, Int) -> Unit = { _, _ -> },
@@ -1672,8 +1675,11 @@ fun AdminScreen(
             onGenerateCover = onGenerateCover,
             onShowMessage = onShowMessage,
             initialSavedGeminiApiKey = remember { getSavedGeminiApiKey() },
+            initialSavedGeminiModelId = remember(adminState.geminiModelId) { getSavedGeminiModelId() },
             onSaveGeminiApiKey = onSaveGeminiApiKey,
             onClearGeminiApiKey = onClearGeminiApiKey,
+            onSaveGeminiModelId = onSaveGeminiModelId,
+            onResetGeminiModelId = onResetGeminiModelId,
             onExtractLyrics = onExtractLyricsWithGemini,
             onDismiss = {
                 onClearExtractedLyrics()
@@ -1819,6 +1825,7 @@ fun AdminScreen(
         BulkMp3UploadDialog(
             categories = sortedCategories,
             adminState = adminState,
+            onSaveGeminiModelId = onSaveGeminiModelId,
             onGenerateCoverForItem = onGenerateCoverForBulkItem,
             onExtractLyricsForItem = onExtractLyricsForBulkItem,
             onUploadAll = { items, catId, perm, publishNow, confirmedNoMusic ->
@@ -2394,9 +2401,12 @@ private fun SongEditorDialog(
     onGenerateCover: (String) -> Unit,
     onShowMessage: (String) -> Unit,
     initialSavedGeminiApiKey: String,
+    initialSavedGeminiModelId: String,
     onSaveGeminiApiKey: (String) -> Unit,
     onClearGeminiApiKey: () -> Unit,
-    onExtractLyrics: (String, ByteArray?, String?, String?) -> Unit,
+    onSaveGeminiModelId: (String) -> Unit,
+    onResetGeminiModelId: () -> Unit,
+    onExtractLyrics: (String, ByteArray?, String?, String?, String) -> Unit,
     onDismiss: () -> Unit,
     onSave: (Song) -> Unit,
 ) {
@@ -2896,10 +2906,13 @@ private fun SongEditorDialog(
                     durationSecondsHint = initialSong.localDurationSeconds,
                     adminState = adminState,
                     initialSavedGeminiApiKey = initialSavedGeminiApiKey,
+                    initialSavedGeminiModelId = initialSavedGeminiModelId,
                     onSaveGeminiApiKey = onSaveGeminiApiKey,
                     onClearGeminiApiKey = onClearGeminiApiKey,
-                    onExtractLyrics = { apiKey, url ->
-                        onExtractLyrics(apiKey, pickedAudioBytes, pickedAudioMime, url.ifBlank { null })
+                    onSaveGeminiModelId = onSaveGeminiModelId,
+                    onResetGeminiModelId = onResetGeminiModelId,
+                    onExtractLyrics = { apiKey, url, modelId ->
+                        onExtractLyrics(apiKey, pickedAudioBytes, pickedAudioMime, url.ifBlank { null }, modelId)
                     },
                 )
 

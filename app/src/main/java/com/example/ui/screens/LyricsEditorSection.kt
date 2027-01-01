@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.LyricLine
 import com.example.data.model.SongMediaType
 import com.example.data.model.SyncedLyricsHelper
+import com.example.data.network.GeminiLyricsHelper
 import com.example.ui.AdminUiState
 import com.example.ui.theme.LocalAppColors
 import com.example.ui.theme.NavyDeep
@@ -77,13 +78,17 @@ fun LyricsEditorSection(
     durationSecondsHint: Int,
     adminState: AdminUiState,
     initialSavedGeminiApiKey: String,
+    initialSavedGeminiModelId: String = GeminiLyricsHelper.DEFAULT_MODEL_ID,
     onSaveGeminiApiKey: (String) -> Unit,
     onClearGeminiApiKey: () -> Unit,
-    onExtractLyrics: (apiKey: String, audioUrl: String) -> Unit,
+    onSaveGeminiModelId: (String) -> Unit = {},
+    onResetGeminiModelId: () -> Unit = {},
+    onExtractLyrics: (apiKey: String, audioUrl: String, modelId: String) -> Unit,
 ) {
     val colors = LocalAppColors.current
     var editorMode by remember { mutableIntStateOf(if (SyncedLyricsHelper.hasSyncedTimestamps(lyricLines)) 1 else 0) }
     var geminiKeyInput by remember { mutableStateOf(initialSavedGeminiApiKey) }
+    var geminiModelInput by remember(initialSavedGeminiModelId) { mutableStateOf(initialSavedGeminiModelId) }
     var showGeminiKey by remember { mutableStateOf(false) }
 
     Surface(
@@ -196,9 +201,44 @@ fun LyricsEditorSection(
                             }
                         }
 
+                        OutlinedTextField(
+                            value = geminiModelInput,
+                            onValueChange = { geminiModelInput = it },
+                            label = { Text("اسم موديل Gemini لكتابة الكلمات") },
+                            placeholder = { Text(GeminiLyricsHelper.DEFAULT_MODEL_ID) },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_gemini_model_input"),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                onClick = { onSaveGeminiModelId(geminiModelInput) },
+                                enabled = geminiModelInput.isNotBlank(),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_save_gemini_model_btn"),
+                            ) {
+                                Text("حفظ الموديل", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            TextButton(
+                                onClick = {
+                                    geminiModelInput = GeminiLyricsHelper.DEFAULT_MODEL_ID
+                                    onResetGeminiModelId()
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("الافتراضي", color = colors.turquoise)
+                            }
+                        }
+
                         Button(
                             onClick = {
-                                onExtractLyrics(geminiKeyInput, audioUrl)
+                                onExtractLyrics(geminiKeyInput, audioUrl, geminiModelInput)
                             },
                             enabled = !adminState.isExtractingLyrics &&
                                 (hasLocalAudioBytes || audioUrl.isNotBlank()) &&
