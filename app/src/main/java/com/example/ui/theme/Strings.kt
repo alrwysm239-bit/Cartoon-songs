@@ -114,6 +114,11 @@ data class AppStrings(
     val listenLaterAction: String,
     val inListenLater: String,
     val listenLaterEmpty: String,
+    val listenAndLyricsMode: String,
+    val audioCoverMode: String,
+    val syncedLyricsHint: String,
+    val noLyricsYet: String,
+    val tapLineToSeek: String,
 )
 
 val ArabicStrings = AppStrings(
@@ -224,6 +229,11 @@ val ArabicStrings = AppStrings(
     listenLaterAction = "استمع لاحقاً",
     inListenLater = "في قائمة لاحقاً",
     listenLaterEmpty = "أضف أناشيد لقائمة «استمع لاحقاً» لتعود إليها بسهولة",
+    listenAndLyricsMode = "استماع وكلمات",
+    audioCoverMode = "الغلاف فقط",
+    syncedLyricsHint = "تزامن تلقائي سطراً بسطر",
+    noLyricsYet = "لم تُضَف كلمات لهذا النشيد بعد",
+    tapLineToSeek = "اضغط على أي سطر مؤقّت للانتقال إليه",
 )
 
 val EnglishStrings = AppStrings(
@@ -284,7 +294,7 @@ val EnglishStrings = AppStrings(
     quizCorrect = "Great job! Correct answer",
     quizWrong = "Nice try! Correct answer:",
     settingsTitle = "Settings",
-    settingsSubtitle = "Parental Controls, Theme & Privacy",
+    settingsSubtitle = "Appearance, Parents & Privacy",
     darkMode = "Dark Mode",
     lightModeSubtitle = "Light daytime theme",
     darkModeSubtitle = "Comfortable dark theme",
@@ -334,6 +344,11 @@ val EnglishStrings = AppStrings(
     listenLaterAction = "Listen Later",
     inListenLater = "Saved for Later",
     listenLaterEmpty = "Save nasheeds to Listen Later to come back to them easily",
+    listenAndLyricsMode = "Listen & Lyrics",
+    audioCoverMode = "Cover Only",
+    syncedLyricsHint = "Line-by-line synced lyrics",
+    noLyricsYet = "No lyrics added for this nasheed yet",
+    tapLineToSeek = "Tap any timestamped line to seek",
 )
 
 val LocalAppStrings = staticCompositionLocalOf { ArabicStrings }

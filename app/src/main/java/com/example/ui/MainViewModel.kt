@@ -35,6 +35,7 @@ import com.example.data.model.SuggestionItem
 import com.example.data.model.UserPlaylist
 import com.example.data.network.AppUpdateInfo
 import com.example.data.network.AppUpdater
+import com.example.data.network.GeminiLyricsHelper
 import com.example.data.network.NetworkMonitor
 import com.example.data.network.PlaylistPreviewItem
 import com.example.data.network.SupabaseRepository
@@ -126,6 +127,11 @@ data class AdminUiState(
     val playlistSkippedPrivateOrDeleted: Int = 0,
     val playlistDuplicateCount: Int = 0,
     val playlistPagesFetched: Int = 0,
+    val hasSavedGeminiApiKey: Boolean = false,
+    val isExtractingLyrics: Boolean = false,
+    val lyricsExtractionError: String? = null,
+    val extractedLyricsText: String? = null,
+    val extractedLyricsNonce: Long = 0L,
 )
 
 enum class UpdateDownloadStage {
@@ -164,7 +170,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val playerState: StateFlow<PlayerUiState> = _playerState.asStateFlow()
 
     private val _adminState = MutableStateFlow(
-        AdminUiState(hasSavedYouTubeApiKey = secureKeyStore.hasYouTubeApiKey()),
+        AdminUiState(
+            hasSavedYouTubeApiKey = secureKeyStore.hasYouTubeApiKey(),
+            hasSavedGeminiApiKey = secureKeyStore.hasGeminiApiKey(),
+        ),
     )
     val adminState: StateFlow<AdminUiState> = _adminState.asStateFlow()
 
@@ -1243,7 +1252,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun signOutAdmin() {
         _adminState.update {
-            AdminUiState(hasSavedYouTubeApiKey = secureKeyStore.hasYouTubeApiKey())
+            AdminUiState(
+                hasSavedYouTubeApiKey = secureKeyStore.hasYouTubeApiKey(),
+                hasSavedGeminiApiKey = secureKeyStore.hasGeminiApiKey(),
+            )
         }
     }
 
@@ -1273,6 +1285,102 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 hasSavedYouTubeApiKey = false,
                 statusMessage = "تم مسح مفتاح YouTube API من الجهاز",
             )
+        }
+    }
+
+    // --- Encrypted Device-Only Gemini API Key & AI Lyrics Extraction ---
+
+    fun getSavedGeminiApiKey(): String = secureKeyStore.loadGeminiApiKey()
+
+    fun saveGeminiApiKey(rawKey: String) {
+        val ok = secureKeyStore.saveGeminiApiKey(rawKey)
+        val hasKey = secureKeyStore.hasGeminiApiKey()
+        _adminState.update {
+            it.copy(
+                hasSavedGeminiApiKey = hasKey,
+                lyricsExtractionError = null,
+                statusMessage = when {
+                    !ok -> "تعذر حفظ مفتاح Gemini مشفراً على الجهاز"
+                    hasKey -> "تم حفظ مفتاح Gemini API مشفراً على جهازك فقط"
+                    else -> "تم مسح مفتاح Gemini API من الجهاز"
+                },
+            )
+        }
+    }
+
+    fun clearGeminiApiKey() {
+        secureKeyStore.clearGeminiApiKey()
+        _adminState.update {
+            it.copy(
+                hasSavedGeminiApiKey = false,
+                lyricsExtractionError = null,
+                statusMessage = "تم مسح مفتاح Gemini API من الجهاز",
+            )
+        }
+    }
+
+    fun clearExtractedLyricsState() {
+        _adminState.update {
+            it.copy(
+                extractedLyricsText = null,
+                lyricsExtractionError = null,
+                isExtractingLyrics = false,
+            )
+        }
+    }
+
+    fun extractLyricsWithGemini(
+        apiKeyInput: String,
+        audioBytes: ByteArray?,
+        audioMimeType: String?,
+        audioUrl: String?,
+    ) {
+        viewModelScope.launch {
+            val keyToUse = apiKeyInput.trim().ifBlank { secureKeyStore.loadGeminiApiKey() }
+            if (keyToUse.isBlank()) {
+                _adminState.update {
+                    it.copy(
+                        lyricsExtractionError = "يرجى إدخال مفتاح Gemini API أولاً (يُحفظ مشفراً على جهازك فقط)",
+                    )
+                }
+                return@launch
+            }
+            if (apiKeyInput.isNotBlank()) {
+                secureKeyStore.saveGeminiApiKey(keyToUse)
+            }
+            _adminState.update {
+                it.copy(
+                    hasSavedGeminiApiKey = secureKeyStore.hasGeminiApiKey(),
+                    isExtractingLyrics = true,
+                    lyricsExtractionError = null,
+                )
+            }
+            val result = GeminiLyricsHelper.extractLyricsFromAudio(
+                apiKey = keyToUse,
+                audioBytes = audioBytes,
+                audioMimeType = audioMimeType,
+                audioUrl = audioUrl,
+            )
+            if (result.isSuccess) {
+                val extracted = result.getOrThrow()
+                _adminState.update {
+                    it.copy(
+                        isExtractingLyrics = false,
+                        lyricsExtractionError = null,
+                        extractedLyricsText = extracted.rawLrcText,
+                        extractedLyricsNonce = it.extractedLyricsNonce + 1L,
+                        statusMessage = "تم استخراج ${extracted.lines.size} سطر بالكلمات والتوقيت — راجعها قبل النشر",
+                    )
+                }
+            } else {
+                _adminState.update {
+                    it.copy(
+                        isExtractingLyrics = false,
+                        lyricsExtractionError = result.exceptionOrNull()?.message
+                            ?: "تعذر استخراج الكلمات عبر Gemini",
+                    )
+                }
+            }
         }
     }
 
@@ -1448,7 +1556,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearFetchedYouTubeMeta() {
-        _adminState.update { it.copy(fetchedYouTubeMeta = null, uploadedAudio = null) }
+        _adminState.update {
+            it.copy(
+                fetchedYouTubeMeta = null,
+                uploadedAudio = null,
+                extractedLyricsText = null,
+                lyricsExtractionError = null,
+            )
+        }
     }
 
     fun uploadAudioForAdmin(fileName: String, bytes: ByteArray, mimeType: String) {

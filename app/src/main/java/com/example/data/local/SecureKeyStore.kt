@@ -60,6 +60,49 @@ class SecureKeyStore(context: Context) {
             .apply()
     }
 
+    fun saveGeminiApiKey(rawKey: String): Boolean {
+        val trimmed = rawKey.trim()
+        if (trimmed.isEmpty()) {
+            clearGeminiApiKey()
+            return true
+        }
+        return runCatching {
+            val secretKey = getOrCreateSecretKey()
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+            val iv = cipher.iv
+            val cipherText = cipher.doFinal(trimmed.toByteArray(Charsets.UTF_8))
+            prefs.edit()
+                .putString(KEY_GEMINI_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+                .putString(KEY_GEMINI_DATA, Base64.encodeToString(cipherText, Base64.NO_WRAP))
+                .apply()
+            true
+        }.getOrDefault(false)
+    }
+
+    fun loadGeminiApiKey(): String {
+        val ivB64 = prefs.getString(KEY_GEMINI_IV, null) ?: return ""
+        val dataB64 = prefs.getString(KEY_GEMINI_DATA, null) ?: return ""
+        return runCatching {
+            val secretKey = getOrCreateSecretKey()
+            val iv = Base64.decode(ivB64, Base64.NO_WRAP)
+            val cipherBytes = Base64.decode(dataB64, Base64.NO_WRAP)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_LENGTH, iv))
+            String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+        }.getOrDefault("")
+    }
+
+    fun hasGeminiApiKey(): Boolean =
+        !prefs.getString(KEY_GEMINI_DATA, null).isNullOrBlank()
+
+    fun clearGeminiApiKey() {
+        prefs.edit()
+            .remove(KEY_GEMINI_IV)
+            .remove(KEY_GEMINI_DATA)
+            .apply()
+    }
+
     private fun getOrCreateSecretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
@@ -89,5 +132,7 @@ class SecureKeyStore(context: Context) {
         const val PREFS_NAME = "anasheed_secure_keys"
         const val KEY_YT_IV = "yt_api_key_iv"
         const val KEY_YT_DATA = "yt_api_key_data"
+        const val KEY_GEMINI_IV = "gemini_api_key_iv"
+        const val KEY_GEMINI_DATA = "gemini_api_key_data"
     }
 }

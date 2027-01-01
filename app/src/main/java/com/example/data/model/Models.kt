@@ -164,9 +164,13 @@ data class Song(
     val audioUrl: String? = null,
     val audioStoragePath: String? = null,
     val lyrics: String? = null,
+    val syncedLyrics: String? = null,
 ) {
     val isAudioFile: Boolean
         get() = mediaType == SongMediaType.AUDIO
+
+    val parsedLyricLines: List<LyricLine>
+        get() = SyncedLyricsHelper.parseLyricsLines(lyrics, syncedLyrics)
 
     val youtubeUrl: String
         get() = if (youtubeId.isNotBlank()) "https://www.youtube.com/watch?v=$youtubeId" else audioUrl.orEmpty()

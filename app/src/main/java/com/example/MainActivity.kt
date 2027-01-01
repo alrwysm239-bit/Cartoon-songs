@@ -43,10 +43,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -216,34 +218,25 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
             currentRoute != AppRoutes.ADMIN &&
             playerState.currentSong != null
 
-        fun onNavigateTab(tab: BottomNavTab) {
-            when (tab) {
-                BottomNavTab.HOME -> {
-                    navController.navigate(AppRoutes.HOME) {
-                        popUpTo(AppRoutes.HOME) { inclusive = true }
-                        launchSingleTop = true
-                    }
+        fun navigateToTab(tab: BottomNavTab) {
+            viewModel.setFullscreen(false)
+            val destination = when (tab) {
+                BottomNavTab.HOME -> AppRoutes.HOME
+                BottomNavTab.SEARCH -> AppRoutes.SEARCH
+                BottomNavTab.FAVORITES -> AppRoutes.FAVORITES
+                BottomNavTab.SETTINGS -> AppRoutes.SETTINGS
+            }
+            val currentDestRoute = navController.currentDestination?.route
+            if (currentDestRoute == destination) return
+
+            val startId = navController.graph.findStartDestination().id
+            navController.navigate(destination) {
+                popUpTo(startId) {
+                    inclusive = false
+                    saveState = false
                 }
-                BottomNavTab.SEARCH -> {
-                    navController.navigate(AppRoutes.SEARCH) {
-                        popUpTo(AppRoutes.HOME)
-                        launchSingleTop = true
-                    }
-                }
-                BottomNavTab.FAVORITES -> {
-                    navController.navigate(AppRoutes.FAVORITES) {
-                        popUpTo(AppRoutes.HOME)
-                        launchSingleTop = true
-                    }
-                }
-                BottomNavTab.SETTINGS -> {
-                    if (currentRoute != AppRoutes.SETTINGS) {
-                        navController.navigate(AppRoutes.SETTINGS) {
-                            popUpTo(AppRoutes.HOME)
-                            launchSingleTop = true
-                        }
-                    }
-                }
+                launchSingleTop = true
+                restoreState = false
             }
         }
 
@@ -258,13 +251,16 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                 snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
                 bottomBar = {
                     if (!useNavigationRail && currentRoute != AppRoutes.ADMIN) {
-                        Column {
+                        Column(modifier = Modifier.zIndex(2f)) {
                             if (showMiniPlayer && playerState.currentSong != null) {
                                 MiniPlayerBar(
                                     song = playerState.currentSong!!,
                                     isPlaying = playerState.isPlaying,
                                     onOpenPlayer = { navController.navigate(AppRoutes.PLAYER) },
-                                    onTogglePlayPause = { viewModel.togglePlayPause() },
+                                    onTogglePlayPause = {
+                                        playerState.currentSong?.let { ensureNotificationPermissionForAudio(it) }
+                                        viewModel.togglePlayPause()
+                                    },
                                     onNext = { viewModel.playNext() },
                                     modifier = Modifier.windowInsetsPadding(
                                         WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
@@ -273,7 +269,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                             }
                             AnasheedBottomBar(
                                 currentRoute = bottomBarActiveRoute,
-                                onNavigate = ::onNavigateTab,
+                                onNavigate = { tab -> navigateToTab(tab) },
                             )
                         }
                     }
@@ -290,7 +286,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                     if (showRail) {
                         AnasheedNavigationRail(
                             currentRoute = bottomBarActiveRoute,
-                            onNavigate = ::onNavigateTab,
+                            onNavigate = { tab -> navigateToTab(tab) },
                             modifier = Modifier.fillMaxHeight(),
                         )
                     }
@@ -368,6 +364,7 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 onDismissAnnouncement = { id ->
                                     viewModel.dismissActiveAnnouncement(id)
                                 },
+                                onOpenSettings = { navigateToTab(BottomNavTab.SETTINGS) },
                                 bottomContentPadding = bottomPadding,
                             )
                         }
@@ -453,7 +450,10 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                 isDownloaded = currentSong?.id in downloadedAudioIds,
                                 downloadProgress = currentSong?.let { audioDownloadProgress[it.id] },
                                 onBack = { navController.popBackStack() },
-                                onTogglePlayPause = { viewModel.togglePlayPause() },
+                                onTogglePlayPause = {
+                                    currentSong?.let { ensureNotificationPermissionForAudio(it) }
+                                    viewModel.togglePlayPause()
+                                },
                                 onNext = { viewModel.playNext() },
                                 onPrevious = { viewModel.playPrevious() },
                                 onSeekTo = { viewModel.seekTo(it) },
@@ -625,7 +625,9 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                     viewModel.submitSuggestion(title, notes)
                                 },
                                 onOpenAdmin = {
-                                    navController.navigate(AppRoutes.ADMIN)
+                                    navController.navigate(AppRoutes.ADMIN) {
+                                        launchSingleTop = true
+                                    }
                                 },
                                 bottomContentPadding = bottomPadding,
                             )
@@ -685,6 +687,13 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                     viewModel.bulkDeleteSongsAdmin(ids, onDone)
                                 },
                                 onReorderSongs = { viewModel.reorderSongsAdmin(it) },
+                                getSavedGeminiApiKey = { viewModel.getSavedGeminiApiKey() },
+                                onSaveGeminiApiKey = { viewModel.saveGeminiApiKey(it) },
+                                onClearGeminiApiKey = { viewModel.clearGeminiApiKey() },
+                                onExtractLyricsWithGemini = { key, bytes, mime, url ->
+                                    viewModel.extractLyricsWithGemini(key, bytes, mime, url)
+                                },
+                                onClearExtractedLyrics = { viewModel.clearExtractedLyricsState() },
                                 onSaveAnnouncement = { ann, isNew, onDone ->
                                     viewModel.saveAnnouncementAdmin(ann, isNew, onDone)
                                 },
@@ -706,7 +715,10 @@ fun AnasheedAppRoot(viewModel: MainViewModel = viewModel()) {
                                     song = playerState.currentSong!!,
                                     isPlaying = playerState.isPlaying,
                                     onOpenPlayer = { navController.navigate(AppRoutes.PLAYER) },
-                                    onTogglePlayPause = { viewModel.togglePlayPause() },
+                                    onTogglePlayPause = {
+                                        playerState.currentSong?.let { ensureNotificationPermissionForAudio(it) }
+                                        viewModel.togglePlayPause()
+                                    },
                                     onNext = { viewModel.playNext() },
                                 )
                             }

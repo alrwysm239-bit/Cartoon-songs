@@ -95,8 +95,10 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
 import com.example.data.model.AppLanguage
+import com.example.data.model.LyricLine
 import com.example.data.model.RepeatMode
 import com.example.data.model.Song
+import com.example.data.model.SyncedLyricsHelper
 import com.example.data.model.formatDuration
 import com.example.ui.PlayerUiState
 import com.example.ui.components.BedtimeReachedBanner
@@ -152,6 +154,7 @@ fun PlayerScreen(
     var showSleepTimerDialog by remember { mutableStateOf(false) }
     var showReportDialog by remember { mutableStateOf(false) }
     var showLyricsDialog by remember { mutableStateOf(false) }
+    var listenLyricsMode by remember(song?.id) { mutableStateOf(song?.isAudioFile == true) }
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragValue by remember { mutableFloatStateOf(0f) }
 
@@ -184,6 +187,20 @@ fun PlayerScreen(
         sliderDragValue
     } else {
         playerState.currentSeconds.coerceIn(0f, duration)
+    }
+    val lyricLines = remember(song.id, song.lyrics, song.syncedLyrics) {
+        song.parsedLyricLines
+    }
+    val hasSyncedTimestamps = remember(lyricLines) {
+        SyncedLyricsHelper.hasSyncedTimestamps(lyricLines)
+    }
+    val currentPosMs = (displayedProgress * 1000f).toLong()
+    val activeLyricIndex = remember(lyricLines, currentPosMs, hasSyncedTimestamps) {
+        if (hasSyncedTimestamps) {
+            SyncedLyricsHelper.findActiveLineIndex(lyricLines, currentPosMs)
+        } else {
+            -1
+        }
     }
 
     @Composable
@@ -239,88 +256,257 @@ fun PlayerScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (song.isAudioFile) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(16f / 9f),
-                    shape = RoundedCornerShape(22.dp),
-                    color = colors.cardBackground,
-                    border = BorderStroke(1.5.dp, colors.purple.copy(alpha = 0.55f)),
-                    shadowElevation = 8.dp,
+                // Mode switch exclusively for uploaded audio files
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(
+                    FilterChip(
+                        selected = listenLyricsMode,
+                        onClick = { listenLyricsMode = true },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.MenuBook,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = strings.listenAndLyricsMode,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colors.yellow,
+                            selectedLabelColor = NavyDeep,
+                            selectedLeadingIconColor = NavyDeep,
+                            containerColor = colors.cardBackground,
+                            labelColor = colors.textSecondary,
+                        ),
+                        border = null,
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(
-                                        colors.purple.copy(alpha = 0.35f),
-                                        colors.cardElevated,
-                                        colors.turquoise.copy(alpha = 0.22f),
-                                    ),
-                                ),
-                            ),
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("player_mode_listen_lyrics"),
+                    )
+                    FilterChip(
+                        selected = !listenLyricsMode,
+                        onClick = { listenLyricsMode = false },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = strings.audioCoverMode,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = colors.purple,
+                            selectedLabelColor = Color.White,
+                            selectedLeadingIconColor = Color.White,
+                            containerColor = colors.cardBackground,
+                            labelColor = colors.textSecondary,
+                        ),
+                        border = null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("player_mode_cover_only"),
+                    )
+                }
+
+                if (listenLyricsMode) {
+                    // Static cover art header (no video) + large inline synced lyrics
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(22.dp),
+                        color = colors.cardBackground,
+                        border = BorderStroke(1.5.dp, colors.purple.copy(alpha = 0.5f)),
+                        shadowElevation = 6.dp,
                     ) {
-                        if (song.effectiveThumbnailUrl.isNotBlank()) {
-                            AsyncImage(
-                                model = song.effectiveThumbnailUrl,
-                                contentDescription = song.title,
-                                contentScale = ContentScale.Crop,
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(72.dp)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(
+                                            Brush.linearGradient(
+                                                colors = listOf(colors.purple, colors.turquoise),
+                                            ),
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (song.effectiveThumbnailUrl.isNotBlank()) {
+                                        AsyncImage(
+                                            model = song.effectiveThumbnailUrl,
+                                            contentDescription = song.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Color.Black.copy(alpha = 0.2f)),
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.GraphicEq,
+                                        contentDescription = strings.audioBadge,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(30.dp),
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = colors.purple,
+                                    ) {
+                                        Text(
+                                            text = "${strings.listenAndLyricsMode} • ${strings.backgroundPlaybackBadge}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                    if (hasSyncedTimestamps) {
+                                        Text(
+                                            text = strings.tapLineToSeek,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.turquoise,
+                                        )
+                                    }
+                                    if (isDownloaded) {
+                                        Text(
+                                            text = strings.downloadedOffline,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.yellow,
+                                        )
+                                    }
+                                }
+                            }
+
+                            InlineLyricsPanel(
+                                lyricLines = lyricLines,
+                                activeIndex = activeLyricIndex,
+                                largeMode = true,
+                                emptyMessage = strings.noLyricsYet,
+                                onSeekToMs = { ms -> onSeekTo(ms / 1000f) },
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .alpha(0.24f),
+                                    .fillMaxWidth()
+                                    .testTag("audio_listen_lyrics_panel"),
                             )
                         }
-                        Row(
+                    }
+                } else {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f),
+                        shape = RoundedCornerShape(22.dp),
+                        color = colors.cardBackground,
+                        border = BorderStroke(1.5.dp, colors.purple.copy(alpha = 0.55f)),
+                        shadowElevation = 8.dp,
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                .fillMaxSize()
+                                .background(
+                                    Brush.linearGradient(
+                                        colors = listOf(
+                                            colors.purple.copy(alpha = 0.35f),
+                                            colors.cardElevated,
+                                            colors.turquoise.copy(alpha = 0.22f),
+                                        ),
+                                    ),
+                                ),
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = colors.purple,
-                            ) {
-                                Text(
-                                    text = "${strings.audioBadge} • ${strings.backgroundPlaybackBadge}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            if (song.effectiveThumbnailUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = song.effectiveThumbnailUrl,
+                                    contentDescription = song.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .alpha(0.24f),
                                 )
                             }
-                            if (isDownloaded) {
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 Surface(
                                     shape = RoundedCornerShape(50),
-                                    color = colors.turquoise,
+                                    color = colors.purple,
                                 ) {
                                     Text(
-                                        text = strings.downloadedOffline,
+                                        text = "${strings.audioBadge} • ${strings.backgroundPlaybackBadge}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = NavyDeep,
+                                        color = Color.White,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                     )
                                 }
+                                if (isDownloaded) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = colors.turquoise,
+                                    ) {
+                                        Text(
+                                            text = strings.downloadedOffline,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = NavyDeep,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
                             }
-                        }
 
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .size(86.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (playerState.isPlaying) colors.yellow else colors.turquoise,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = strings.audioBadge,
-                                tint = NavyDeep,
-                                modifier = Modifier.size(46.dp),
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .size(86.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (playerState.isPlaying) colors.yellow else colors.turquoise,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.GraphicEq,
+                                    contentDescription = strings.audioBadge,
+                                    tint = NavyDeep,
+                                    modifier = Modifier.size(46.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -349,6 +535,64 @@ fun PlayerScreen(
                             onLifecyclePause = onLifecyclePause,
                             onExternalLinkRequested = onOpenExternalUrl,
                         )
+                    }
+                }
+
+                // Inline lyrics directly underneath the YouTube video (when added manually by Admin)
+                if (lyricLines.isNotEmpty()) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("youtube_inline_lyrics_card"),
+                        shape = RoundedCornerShape(20.dp),
+                        color = colors.cardBackground,
+                        border = BorderStroke(1.dp, colors.yellow.copy(alpha = 0.35f)),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MenuBook,
+                                        contentDescription = strings.lyricsTitle,
+                                        tint = colors.yellow,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = strings.lyricsTitle,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.yellow,
+                                    )
+                                }
+                                if (hasSyncedTimestamps) {
+                                    Text(
+                                        text = strings.syncedLyricsHint,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.turquoise,
+                                    )
+                                }
+                            }
+                            InlineLyricsPanel(
+                                lyricLines = lyricLines,
+                                activeIndex = activeLyricIndex,
+                                largeMode = false,
+                                emptyMessage = strings.noLyricsYet,
+                                onSeekToMs = { ms -> onSeekTo(ms / 1000f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
             }
@@ -989,8 +1233,8 @@ fun PlayerScreen(
         }
     }
 
-    // Lyrics Dialog
-    if (showLyricsDialog && !song.lyrics.isNullOrBlank()) {
+    // Lyrics Dialog (Full expanded view with active line highlighting)
+    if (showLyricsDialog && lyricLines.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = { showLyricsDialog = false },
             containerColor = colors.cardBackground,
@@ -1001,18 +1245,18 @@ fun PlayerScreen(
                 )
             },
             text = {
-                Column(
+                InlineLyricsPanel(
+                    lyricLines = lyricLines,
+                    activeIndex = activeLyricIndex,
+                    largeMode = true,
+                    emptyMessage = strings.noLyricsYet,
+                    onSeekToMs = { ms ->
+                        onSeekTo(ms / 1000f)
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 380.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    Text(
-                        text = song.lyrics,
-                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 28.sp),
-                        color = colors.textPrimary,
-                    )
-                }
+                        .heightIn(max = 420.dp),
+                )
             },
             confirmButton = {
                 TextButton(onClick = { showLyricsDialog = false }) {
@@ -1245,6 +1489,103 @@ private fun PlayerActionTile(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+@Composable
+private fun InlineLyricsPanel(
+    lyricLines: List<LyricLine>,
+    activeIndex: Int,
+    largeMode: Boolean,
+    emptyMessage: String,
+    onSeekToMs: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalAppColors.current
+    if (lyricLines.isEmpty()) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = colors.cardElevated.copy(alpha = 0.55f),
+            modifier = modifier,
+        ) {
+            Text(
+                text = emptyMessage,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textSecondary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 22.dp),
+            )
+        }
+        return
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.cardElevated.copy(alpha = if (largeMode) 0.72f else 0.45f),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = if (largeMode) 180.dp else 90.dp, max = if (largeMode) 360.dp else 260.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (largeMode) 10.dp else 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            lyricLines.forEachIndexed { idx, line ->
+                val isActive = idx == activeIndex
+                val timeMs = line.timestampMs
+                val baseFontSize = if (largeMode) {
+                    if (isActive) 23.sp else 20.sp
+                } else {
+                    if (isActive) 18.sp else 16.sp
+                }
+                val baseLineHeight = if (largeMode) 34.sp else 26.sp
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isActive) colors.yellow.copy(alpha = 0.22f) else Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = timeMs != null) {
+                            if (timeMs != null) onSeekToMs(timeMs)
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = if (largeMode) 6.dp else 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (timeMs != null) {
+                            Text(
+                                text = SyncedLyricsHelper.formatTimestampMmSs(timeMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isActive) colors.yellow else colors.textSecondary.copy(alpha = 0.7f),
+                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                            )
+                        }
+                        Text(
+                            text = line.text,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = baseFontSize,
+                                lineHeight = baseLineHeight,
+                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (isActive) colors.yellow else colors.textPrimary,
+                            textAlign = if (timeMs != null) TextAlign.Start else TextAlign.Center,
+                            softWrap = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
         }
     }
 }

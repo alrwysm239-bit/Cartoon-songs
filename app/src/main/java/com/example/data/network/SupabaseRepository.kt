@@ -68,7 +68,8 @@ class SupabaseRepository {
     suspend fun fetchPublishedSongs(): Result<List<Song>> = withContext(Dispatchers.IO) {
         if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
         fetchSongsWithFallback(
-            baseQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at,play_count,media_type,audio_url,audio_storage_path,lyrics&published=eq.true&order=sort_order.asc,created_at.desc",
+            baseQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at,play_count,media_type,audio_url,audio_storage_path,lyrics,synced_lyrics&published=eq.true&order=sort_order.asc,created_at.desc",
+            midQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at,play_count,media_type,audio_url,audio_storage_path,lyrics&published=eq.true&order=sort_order.asc,created_at.desc",
             legacyQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at&published=eq.true&order=sort_order.asc,created_at.desc",
             bearerToken = anonKey,
             errorPrefix = "خطأ في جلب الأناشيد",
@@ -219,7 +220,8 @@ class SupabaseRepository {
         withContext(Dispatchers.IO) {
             if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase غير مهيأ"))
             fetchSongsWithFallback(
-                baseQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at,play_count,media_type,audio_url,audio_storage_path,lyrics&order=sort_order.asc,created_at.desc",
+                baseQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at,play_count,media_type,audio_url,audio_storage_path,lyrics,synced_lyrics&order=sort_order.asc,created_at.desc",
+                midQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at,play_count,media_type,audio_url,audio_storage_path,lyrics&order=sort_order.asc,created_at.desc",
                 legacyQuery = "$baseUrl/rest/v1/songs?select=id,category_id,title,youtube_id,thumbnail_url,keywords,source_permission,no_music,published,featured,sort_order,created_at&order=sort_order.asc,created_at.desc",
                 bearerToken = accessToken,
                 errorPrefix = "خطأ في جلب أناشيد لوحة التحكم",
@@ -228,6 +230,7 @@ class SupabaseRepository {
 
     private fun fetchSongsWithFallback(
         baseQuery: String,
+        midQuery: String,
         legacyQuery: String,
         bearerToken: String,
         errorPrefix: String,
@@ -238,13 +241,22 @@ class SupabaseRepository {
                 return@use parseSongs(JSONArray(response.body?.string().orEmpty()))
             }
             if (response.code == 400) {
-                val fallbackReq = Request.Builder().url(legacyQuery).supabaseHeaders(bearerToken).get().build()
-                client.newCall(fallbackReq).execute().use { fbResp ->
-                    val fbBody = fbResp.body?.string().orEmpty()
-                    if (!fbResp.isSuccessful) {
-                        throw IllegalStateException("$errorPrefix (${fbResp.code})")
+                val midReq = Request.Builder().url(midQuery).supabaseHeaders(bearerToken).get().build()
+                client.newCall(midReq).execute().use { midResp ->
+                    if (midResp.isSuccessful) {
+                        return@use parseSongs(JSONArray(midResp.body?.string().orEmpty()))
                     }
-                    return@use parseSongs(JSONArray(fbBody))
+                    if (midResp.code == 400) {
+                        val fallbackReq = Request.Builder().url(legacyQuery).supabaseHeaders(bearerToken).get().build()
+                        client.newCall(fallbackReq).execute().use { fbResp ->
+                            val fbBody = fbResp.body?.string().orEmpty()
+                            if (!fbResp.isSuccessful) {
+                                throw IllegalStateException("$errorPrefix (${fbResp.code})")
+                            }
+                            return@use parseSongs(JSONArray(fbBody))
+                        }
+                    }
+                    throw IllegalStateException("$errorPrefix (${midResp.code})")
                 }
             }
             throw IllegalStateException("$errorPrefix (${response.code})")
@@ -308,32 +320,48 @@ class SupabaseRepository {
                 put("audio_url", song.audioUrl?.trim().takeIf { !it.isNullOrBlank() } ?: JSONObject.NULL)
                 put("audio_storage_path", song.audioStoragePath?.trim().takeIf { !it.isNullOrBlank() } ?: JSONObject.NULL)
                 put("lyrics", song.lyrics?.trim().takeIf { !it.isNullOrBlank() } ?: JSONObject.NULL)
+                if (!song.syncedLyrics.isNullOrBlank()) {
+                    runCatching { JSONArray(song.syncedLyrics) }.getOrNull()?.let { arr ->
+                        put("synced_lyrics", arr)
+                    }
+                }
             }
 
-            val request = if (isNew) {
+            fun buildSaveRequest(payloadObj: JSONObject): Request = if (isNew) {
                 Request.Builder()
                     .url("$baseUrl/rest/v1/songs")
                     .supabaseHeaders(accessToken)
                     .header("Prefer", "return=representation")
-                    .post(json.toString().toRequestBody(jsonMediaType))
+                    .post(payloadObj.toString().toRequestBody(jsonMediaType))
                     .build()
             } else {
                 Request.Builder()
                     .url("$baseUrl/rest/v1/songs?id=eq.${song.id}")
                     .supabaseHeaders(accessToken)
                     .header("Prefer", "return=representation")
-                    .patch(json.toString().toRequestBody(jsonMediaType))
+                    .patch(payloadObj.toString().toRequestBody(jsonMediaType))
                     .build()
             }
 
             runCatching {
-                client.newCall(request).execute().use { response ->
+                client.newCall(buildSaveRequest(json)).execute().use { response ->
                     val body = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        throw IllegalStateException("تعذر حفظ النشيد (${response.code}) — تأكد من تنفيذ migration_v3.sql")
+                    if (response.isSuccessful) {
+                        val arr = JSONArray(body)
+                        return@use if (arr.length() > 0) parseSongs(arr).first() else song
                     }
-                    val arr = JSONArray(body)
-                    if (arr.length() > 0) parseSongs(arr).first() else song
+                    if (response.code == 400 && json.has("synced_lyrics")) {
+                        val fallbackJson = JSONObject(json.toString()).apply { remove("synced_lyrics") }
+                        client.newCall(buildSaveRequest(fallbackJson)).execute().use { fbResp ->
+                            val fbBody = fbResp.body?.string().orEmpty()
+                            if (!fbResp.isSuccessful) {
+                                throw IllegalStateException("تعذر حفظ النشيد (${fbResp.code})")
+                            }
+                            val arr = JSONArray(fbBody)
+                            return@use if (arr.length() > 0) parseSongs(arr).first() else song
+                        }
+                    }
+                    throw IllegalStateException("تعذر حفظ النشيد (${response.code}) — تأكد من تنفيذ التحديث SQL الإضافي")
                 }
             }
         }
@@ -771,6 +799,7 @@ class SupabaseRepository {
                     put("audio_url", s.audioUrl ?: JSONObject.NULL)
                     put("audio_storage_path", s.audioStoragePath ?: JSONObject.NULL)
                     put("lyrics", s.lyrics ?: JSONObject.NULL)
+                    put("synced_lyrics", s.syncedLyrics?.let { raw -> runCatching { JSONArray(raw) }.getOrNull() } ?: JSONObject.NULL)
                 })
             }
         })
@@ -830,6 +859,15 @@ class SupabaseRepository {
             val audioUrl = obj.optString("audio_url").takeIf { it.isNotBlank() && it != "null" }
             val audioStoragePath = obj.optString("audio_storage_path").takeIf { it.isNotBlank() && it != "null" }
             val lyrics = obj.optString("lyrics").takeIf { it.isNotBlank() && it != "null" }
+            val syncedLyrics = if (obj.has("synced_lyrics") && !obj.isNull("synced_lyrics")) {
+                when (val rawSynced = obj.opt("synced_lyrics")) {
+                    is JSONArray -> rawSynced.toString()
+                    is String -> rawSynced.takeIf { it.isNotBlank() && it != "null" }
+                    else -> null
+                }
+            } else {
+                null
+            }
             add(
                 Song(
                     id = obj.optString("id", "song-$i"),
@@ -849,6 +887,7 @@ class SupabaseRepository {
                     audioUrl = audioUrl,
                     audioStoragePath = audioStoragePath,
                     lyrics = lyrics,
+                    syncedLyrics = syncedLyrics,
                 )
             )
         }

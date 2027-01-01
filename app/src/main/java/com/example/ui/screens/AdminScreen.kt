@@ -159,6 +159,11 @@ fun AdminScreen(
     onBulkEditSongs: (Set<String>, String?, String?, String?, Boolean, Boolean, () -> Unit) -> Unit = { _, _, _, _, _, _, _ -> },
     onBulkDeleteSongs: (Set<String>, () -> Unit) -> Unit = { _, _ -> },
     onReorderSongs: (List<Song>) -> Unit = {},
+    getSavedGeminiApiKey: () -> String = { "" },
+    onSaveGeminiApiKey: (String) -> Unit = {},
+    onClearGeminiApiKey: () -> Unit = {},
+    onExtractLyricsWithGemini: (String, ByteArray?, String?, String?) -> Unit = { _, _, _, _ -> },
+    onClearExtractedLyrics: () -> Unit = {},
 ) {
     val colors = LocalAppColors.current
     val strings = LocalAppStrings.current
@@ -1503,9 +1508,17 @@ fun AdminScreen(
             onFetchYouTubeMeta = onFetchYouTubeMeta,
             onUploadAudio = onUploadAudio,
             onShowMessage = onShowMessage,
-            onDismiss = { editingSong = null },
+            initialSavedGeminiApiKey = remember { getSavedGeminiApiKey() },
+            onSaveGeminiApiKey = onSaveGeminiApiKey,
+            onClearGeminiApiKey = onClearGeminiApiKey,
+            onExtractLyrics = onExtractLyricsWithGemini,
+            onDismiss = {
+                onClearExtractedLyrics()
+                editingSong = null
+            },
             onSave = { updated ->
                 onSaveSong(updated, isNewSong) {
+                    onClearExtractedLyrics()
                     editingSong = null
                 }
             },
@@ -2112,6 +2125,10 @@ private fun SongEditorDialog(
     onFetchYouTubeMeta: (String) -> Unit,
     onUploadAudio: (String, ByteArray, String) -> Unit,
     onShowMessage: (String) -> Unit,
+    initialSavedGeminiApiKey: String,
+    onSaveGeminiApiKey: (String) -> Unit,
+    onClearGeminiApiKey: () -> Unit,
+    onExtractLyrics: (String, ByteArray?, String?, String?) -> Unit,
     onDismiss: () -> Unit,
     onSave: (Song) -> Unit,
 ) {
@@ -2129,10 +2146,25 @@ private fun SongEditorDialog(
     }
     var audioUrl by remember { mutableStateOf(initialSong.audioUrl.orEmpty()) }
     var audioStoragePath by remember { mutableStateOf(initialSong.audioStoragePath.orEmpty()) }
+    var pickedAudioBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var pickedAudioMime by remember { mutableStateOf<String?>(null) }
     var thumbnailUrl by remember { mutableStateOf(initialSong.thumbnailUrl.orEmpty()) }
     var categoryId by remember { mutableStateOf(initialSong.categoryId ?: categories.firstOrNull()?.id) }
     var keywordsText by remember { mutableStateOf(initialSong.keywords.orEmpty()) }
-    var lyricsText by remember { mutableStateOf(initialSong.lyrics.orEmpty()) }
+    var lyricLines by remember {
+        mutableStateOf(
+            com.example.data.model.SyncedLyricsHelper.parseLyricsLines(
+                initialSong.lyrics,
+                initialSong.syncedLyrics,
+            ),
+        )
+    }
+    var lyricsText by remember {
+        mutableStateOf(
+            initialSong.lyrics?.takeIf { it.isNotBlank() }
+                ?: com.example.data.model.SyncedLyricsHelper.serializeToLyricsText(lyricLines),
+        )
+    }
     var sourcePermission by remember { mutableStateOf(initialSong.sourcePermission.orEmpty()) }
     var sortOrder by remember { mutableStateOf(initialSong.sortOrder.toString()) }
     var noMusic by remember { mutableStateOf(initialSong.noMusic) }
@@ -2172,6 +2204,8 @@ private fun SongEditorDialog(
                         if (title.isBlank()) {
                             title = fileName.substringBeforeLast('.').ifBlank { fileName }
                         }
+                        pickedAudioBytes = bytes
+                        pickedAudioMime = mimeType
                         localError = null
                         onUploadAudio(fileName, bytes, mimeType)
                     }
@@ -2196,6 +2230,14 @@ private fun SongEditorDialog(
         audioUrl = uploaded.publicUrl
         audioStoragePath = uploaded.storagePath
         localError = null
+    }
+
+    LaunchedEffect(adminState.extractedLyricsNonce) {
+        val extracted = adminState.extractedLyricsText ?: return@LaunchedEffect
+        if (adminState.extractedLyricsNonce > 0L && extracted.isNotBlank()) {
+            lyricsText = extracted
+            lyricLines = com.example.data.model.SyncedLyricsHelper.parseFromText(extracted)
+        }
     }
 
     AlertDialog(
@@ -2421,15 +2463,22 @@ private fun SongEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                OutlinedTextField(
-                    value = lyricsText,
-                    onValueChange = { lyricsText = it },
-                    label = { Text("كلمات النشيد (lyrics - اختياري)") },
-                    minLines = 3,
-                    maxLines = 6,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("editor_lyrics_input"),
+                LyricsEditorSection(
+                    mediaType = mediaType,
+                    audioUrl = audioUrl,
+                    hasLocalAudioBytes = pickedAudioBytes != null,
+                    lyricsText = lyricsText,
+                    onLyricsTextChange = { lyricsText = it },
+                    lyricLines = lyricLines,
+                    onLyricLinesChange = { lyricLines = it },
+                    durationSecondsHint = initialSong.localDurationSeconds,
+                    adminState = adminState,
+                    initialSavedGeminiApiKey = initialSavedGeminiApiKey,
+                    onSaveGeminiApiKey = onSaveGeminiApiKey,
+                    onClearGeminiApiKey = onClearGeminiApiKey,
+                    onExtractLyrics = { apiKey, url ->
+                        onExtractLyrics(apiKey, pickedAudioBytes, pickedAudioMime, url.ifBlank { null })
+                    },
                 )
 
                 OutlinedTextField(
@@ -2575,7 +2624,13 @@ private fun SongEditorDialog(
                                 thumbnailUrl.trim().ifBlank { null }
                             },
                             keywords = keywordsText.trim().ifBlank { null },
-                            lyrics = lyricsText.trim().ifBlank { null },
+                            lyrics = if (lyricLines.isNotEmpty()) {
+                                com.example.data.model.SyncedLyricsHelper.serializeToLyricsText(lyricLines)
+                                    .ifBlank { lyricsText.trim().ifBlank { null } }
+                            } else {
+                                lyricsText.trim().ifBlank { null }
+                            },
+                            syncedLyrics = com.example.data.model.SyncedLyricsHelper.serializeToSyncedJson(lyricLines),
                             sourcePermission = sourcePermission.trim().ifBlank { null },
                             sortOrder = sortOrder.toIntOrNull() ?: 0,
                             noMusic = noMusic,

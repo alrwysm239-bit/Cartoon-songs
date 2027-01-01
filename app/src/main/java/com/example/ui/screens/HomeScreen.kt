@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -111,6 +112,7 @@ fun HomeScreen(
     onOpenQuiz: () -> Unit,
     onSubmitSuggestion: (String, String) -> Unit = { _, _ -> },
     onDismissAnnouncement: (String) -> Unit,
+    onOpenSettings: () -> Unit = {},
     bottomContentPadding: PaddingValues,
 ) {
     val colors = LocalAppColors.current
@@ -257,6 +259,17 @@ fun HomeScreen(
                                 imageVector = Icons.Rounded.Refresh,
                                 contentDescription = null,
                                 tint = colors.textSecondary,
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("home_settings_btn"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = strings.navSettings,
+                                tint = if (colors.isDark) colors.yellow else NavyDeep,
                             )
                         }
                     }

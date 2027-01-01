@@ -79,6 +79,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -162,43 +163,45 @@ fun AnasheedBottomBar(
                 } else {
                     colors.textSecondary
                 }
-                Column(
+                val bgColor = when {
+                    selected && !colors.isDark -> colors.yellow.copy(alpha = 0.25f)
+                    selected -> colors.cardElevated.copy(alpha = 0.55f)
+                    else -> Color.Transparent
+                }
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = bgColor,
                     modifier = Modifier
                         .weight(1f)
-                        .minimumInteractiveComponentSize()
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 52.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .background(
-                            if (selected && !colors.isDark) {
-                                colors.yellow.copy(alpha = 0.25f)
-                            } else if (selected) {
-                                colors.cardElevated.copy(alpha = 0.55f)
-                            } else {
-                                Color.Transparent
-                            }
-                        )
-                        .clickable { onNavigate(tab) }
-                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                        .clickable(role = Role.Tab) { onNavigate(tab) }
                         .testTag(tab.tag),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
                 ) {
-                    Icon(
-                        imageVector = tab.icon,
-                        contentDescription = label,
-                        tint = tint,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = tint,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = label,
+                            tint = tint,
+                            modifier = Modifier.size(21.dp),
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = tint,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
